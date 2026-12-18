@@ -582,6 +582,10 @@ func NewApp(options Options) App {
 		route = RouteWelcome
 	}
 	runsModel := runs.NewModel(launch)
+	var confirmed map[int64]runConfirmation
+	if !launch.Cached {
+		confirmed = confirmedAt(nil, slices.Concat(launch.Runs, launch.BranchRuns, launch.RepoRuns), time.Now())
+	}
 	routeErrors := map[Route]string{}
 	initialDetail := detail.Model{}
 	if run, ok := runsModel.SelectedRun(); ok {
@@ -637,7 +641,7 @@ func NewApp(options Options) App {
 		verdictResolver:           options.VerdictResolver,
 		pushAccessResolver:        options.PushAccessResolver,
 		runRefresher:              options.RunRefresher,
-		runsConfirmed:             confirmedAt(nil, slices.Concat(launch.Runs, launch.BranchRuns, launch.RepoRuns), time.Now()),
+		runsConfirmed:             confirmed,
 		queueResolver:             options.QueueResolver,
 		flakeReports:              map[string]usecase.FlakeReport{},
 		workflowsResolver:         options.WorkflowsResolver,
@@ -3414,8 +3418,17 @@ func (a App) startRunsPoll() App {
 	filter.Page = 1
 	resolver, viewer, key, gen := a.runsResolver, a.viewer, q.ServerKey(), a.runsGen
 	refresher, unfinished := a.runRefresher, a.refreshCandidates(maxRunRefreshes)
+	sniff := a.runs.Context.Cached && a.runs.Context.Scope == usecase.LaunchScopeBranch && len(a.runs.Context.RepoRuns) == 0
 	return a.startTickPoll(RouteRuns, a.pollIdentity(RouteRuns), func(ctx context.Context) func(App) App {
 		resolved, err := fetchRuns(ctx, resolver, viewer, filter, q.Actor)
+		var repoRows []model.Run
+		if err == nil && sniff {
+			repoFilter := filter
+			repoFilter.Branch = ""
+			if repo, repoErr := fetchRuns(ctx, resolver, viewer, repoFilter, q.Actor); repoErr == nil {
+				repoRows = repo.rows
+			}
+		}
 		if err == nil && refresher != nil {
 			resolved.refreshed, resolved.dropped, resolved.tried = refreshUnfinished(ctx, refresher, unfinished, resolved.rows, filter.Status)
 			resolved.refreshedAt = time.Now()
@@ -3425,7 +3438,14 @@ func (a App) startRunsPoll() App {
 				// Re-applied meanwhile (a retry): this answer is stale.
 				return app
 			}
-			return app.applyRunsRefresh(resolved, err, key)
+			app = app.applyRunsRefresh(resolved, err, key)
+			if repoRows != nil {
+				app.runs.Context.RepoRuns = repoRows
+				if app.runs.Context.Notice == "" {
+					app.runs.Context.Notice = usecase.RepoActivityNotice(filter.Branch, resolved.rows, repoRows)
+				}
+			}
+			return app
 		}
 	})
 }
@@ -3452,6 +3472,7 @@ func (a App) applyRunsRefresh(fetched fetchedRuns, err error, key string) App {
 		selectedID = selected.ID
 	}
 	a.clearRouteError(RouteRuns)
+	a.runs.Context.Cached = false
 	a.refreshCount++
 	perPage := perPageFor(a.runs.Context, a.config.PerPage)
 	a.runsConfirmed = confirmedAt(confirmedAt(a.runsConfirmed, resolved, fetched.at), slices.Concat(fetched.refreshed, fetched.dropped), fetched.refreshedAt)

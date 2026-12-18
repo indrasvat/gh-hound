@@ -176,8 +176,8 @@ func (c Config) Validate() error {
 	if c.TriageLimit < 0 || c.TriageLimit > 100 {
 		return fmt.Errorf("triage_limit must be between 0 and 100, got %d", c.TriageLimit)
 	}
-	if c.CacheMaxBytes <= 0 {
-		return fmt.Errorf("cache_max_bytes must be positive, got %d", c.CacheMaxBytes)
+	if c.CacheMaxBytes < 0 {
+		return fmt.Errorf("cache_max_bytes must be non-negative, got %d", c.CacheMaxBytes)
 	}
 	if c.DiffMaxPages < 1 || c.DiffMaxPages > 100 {
 		return fmt.Errorf("diff_max_pages must be between 1 and 100, got %d", c.DiffMaxPages)

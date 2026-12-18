@@ -15,7 +15,7 @@ func TestCachedTUILaunchPaintsBeforeRefresh(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 	defer cancel()
 	github := &cachedLaunchGitHub{
-		cached:  cliRun(911, "Cached workflow", model.StatusCompleted, model.ConclusionFailure),
+		cached:  cliRun(911, "Cached workflow", model.StatusInProgress, model.ConclusionNone),
 		fresh:   cliRun(911, "Refreshed workflow", model.StatusCompleted, model.ConclusionSuccess),
 		began:   make(chan struct{}, 1),
 		release: make(chan struct{}),
@@ -29,8 +29,8 @@ func TestCachedTUILaunchPaintsBeforeRefresh(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer func() { app.Shutdown() }()
-	if view := app.ViewSize(120, 40); !strings.Contains(view, "Cached workflow") {
-		t.Fatalf("first frame did not show cached runs:\n%s", view)
+	if view := app.ViewSize(120, 40); !strings.Contains(view, "Cached workflow") || !strings.Contains(view, "1 stale") {
+		t.Fatalf("first frame did not show the unconfirmed cached run:\n%s", view)
 	}
 	select {
 	case <-github.began:

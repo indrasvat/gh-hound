@@ -2254,10 +2254,10 @@ func runtimeWithGitHubClient(runtime commandRuntime, options cliOptions) (comman
 		return runtime, closeTrace, err
 	}
 	var loggerOptions github.ClientOptions
-	if cfg.CacheEnabled {
+	if transport, ok := client.Transport.(*authTransport); cfg.CacheEnabled && ok {
 		loggerOptions.CacheDir = config.CacheDir(runtime.Env)
 		loggerOptions.CacheMaxBytes = cfg.CacheMaxBytes
-		loggerOptions.CacheScope = client.Transport.(*authTransport).cacheScope
+		loggerOptions.CacheScope = transport.cacheScope
 	}
 	if options.TraceHTTP {
 		configured, err := logging.Configure(logging.Options{StateHome: runtime.StateHome, Level: "debug"})

@@ -11,6 +11,7 @@ import (
 	"net/http"
 	"net/url"
 	"path"
+	"reflect"
 	"strconv"
 	"strings"
 	"sync"
@@ -304,16 +305,20 @@ func (c *Client) getJSONCached(ctx context.Context, resource string, query url.V
 		fromDisk := false
 		if !ok && policy != nil {
 			cached, ok = c.disk.load(key)
-			if ok && !json.Valid(cached.body) {
-				cached, ok = cacheEntry{}, false
-			}
 			fromDisk = ok
 		}
 		decode := func(entry cacheEntry) error {
-			if err := json.Unmarshal(entry.body, out); err != nil {
+			if err := decodeResponse(entry.body, out); err != nil {
 				return fmt.Errorf("decode github response %s: %w", resource, err)
 			}
 			return nil
+		}
+		if ok && (bytes.Equal(bytes.TrimSpace(cached.body), []byte("null")) || decode(cached) != nil) {
+			c.cache.remove(key)
+			if policy != nil {
+				c.disk.remove(key)
+			}
+			cached, ok, fromDisk = cacheEntry{}, false, false
 		}
 		if ok && cached.immutable {
 			kind := "memory"
@@ -321,7 +326,7 @@ func (c *Client) getJSONCached(ctx context.Context, resource string, query url.V
 				kind = "disk"
 			}
 			c.traceCacheHit(ctx, resource, start, kind)
-			return decode(cached)
+			return nil
 		}
 		reqContext := context.WithValue(ctx, requestCacheScopeKey{}, scope)
 		req, err := http.NewRequestWithContext(reqContext, http.MethodGet, reqURL, nil)
@@ -380,9 +385,6 @@ func (c *Client) getJSONCached(ctx context.Context, resource string, query url.V
 			if fromDisk {
 				trace.Cache = "disk"
 			}
-			if err := decode(cached); err != nil {
-				return err
-			}
 			if policy != nil && policy() == diskImmutable {
 				cached.immutable = true
 				c.disk.store(key, cached)
@@ -419,6 +421,21 @@ func (c *Client) getJSONCached(ctx context.Context, resource string, query url.V
 		c.cache.store(key, entry)
 		return nil
 	})
+}
+
+// A cached body may have been decoded before a conditional request. A
+// replacement 200 must replace the whole value, including omitted fields.
+func decodeResponse(body []byte, out any) error {
+	value := reflect.ValueOf(out)
+	if value.Kind() != reflect.Pointer || value.IsNil() {
+		return json.Unmarshal(body, out)
+	}
+	fresh := reflect.New(value.Type().Elem())
+	if err := json.Unmarshal(body, fresh.Interface()); err != nil {
+		return err
+	}
+	value.Elem().Set(fresh.Elem())
+	return nil
 }
 
 func (c *Client) requestURL(resource string, query url.Values) string {
@@ -620,6 +637,12 @@ func (c *Cache) store(key string, entry cacheEntry) {
 		return
 	}
 	c.entries[key] = entry
+}
+
+func (c *Cache) remove(key string) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	delete(c.entries, key)
 }
 
 type Queue struct {

@@ -35,7 +35,7 @@ poll_max_ms = 30000     # slowest live poll (1-3600000)
 
 `cache` enables reuse across launches. Completed attempts and their finished jobs, logs, and annotations can be served directly. Run lists and latest-attempt lookups use conditional revalidation, so a rerun can replace the previous attempt. The TUI can paint a cached runs view while this refresh runs in the background.
 
-The cache uses `HOUND_CACHE_DIR` when set. Otherwise it stores data under `$XDG_CACHE_HOME/gh-hound`, `%LOCALAPPDATA%\gh-hound` on Windows, or `~/.cache/gh-hound`. Set `cache = false` or `HOUND_CACHE=off` to disable disk reads and writes. `cache_max_bytes` bounds total response storage and evicts the oldest entries first. The cache separates responses read with different credentials.
+The cache uses `HOUND_CACHE_DIR` when set. Otherwise it stores data under `$XDG_CACHE_HOME/gh-hound`, `%LOCALAPPDATA%\gh-hound` on Windows, or `~/.cache/gh-hound`. Set `cache = false`, `HOUND_CACHE=off`, or `cache_max_bytes = 0` to disable disk reads and writes. When `cache_max_bytes` is exceeded, the cache evicts responses in order of when they were last written. The cache separates responses read with different credentials.
 
 `diff_max_pages` bounds the regression scan behind `gh hound diff` and the TUI trail screen: at most `diff_max_pages` pages of 100 runs are read before the hound declares the trail cold (an `inconclusive` verdict, never a hang). Accepted range 1-100.
 

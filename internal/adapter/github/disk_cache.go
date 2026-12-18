@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"time"
 )
 
 type diskCache struct {
@@ -65,6 +66,12 @@ func (c diskCache) load(key string) (cacheEntry, bool) {
 	}, true
 }
 
+func (c diskCache) remove(key string) {
+	if c.dir != "" {
+		_ = os.Remove(c.path(key))
+	}
+}
+
 // Writes are best effort. An unavailable or full cache never fails a
 // GitHub request. A sibling process sees either the old entry or the full
 // replacement because the temporary file is written before the rename.
@@ -103,15 +110,24 @@ func (c diskCache) evict() {
 	var total int64
 	var entries []os.FileInfo
 	for _, file := range files {
-		if !strings.HasPrefix(file.Name(), "response-") || !strings.HasSuffix(file.Name(), ".json") {
+		temp := strings.HasPrefix(file.Name(), ".entry-")
+		response := strings.HasPrefix(file.Name(), "response-") && strings.HasSuffix(file.Name(), ".json")
+		if !temp && !response {
 			continue
 		}
 		info, err := file.Info()
 		if err != nil || !info.Mode().IsRegular() {
 			continue
 		}
+		// Keep other processes' in-flight writes alone and reclaim
+		// temporaries abandoned by a process that stopped mid-write.
+		if temp && time.Since(info.ModTime()) > 10*time.Minute && os.Remove(filepath.Join(c.dir, info.Name())) == nil {
+			continue
+		}
 		total += info.Size()
-		entries = append(entries, info)
+		if response {
+			entries = append(entries, info)
+		}
 	}
 	if total <= c.limit {
 		return

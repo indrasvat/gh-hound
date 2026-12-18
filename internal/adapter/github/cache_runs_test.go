@@ -85,6 +85,34 @@ func TestRunListingDoesNotReusePreviousCredential(t *testing.T) {
 	}
 }
 
+func TestInvalidDiskResponseRefetchesWithoutValidators(t *testing.T) {
+	for _, immutable := range []bool{false, true} {
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if got := r.Header.Get("If-None-Match"); got != "" {
+				t.Errorf("refetch reused the invalid entry's ETag %q", got)
+			}
+			w.Header().Set("ETag", `"valid"`)
+			writeJSON(w, runsFixture)
+		}))
+		defer server.Close()
+		client := NewClientWithOptions(server.URL, server.Client(), ClientOptions{
+			CacheDir: t.TempDir(), CacheMaxBytes: 1 << 20,
+		})
+		filter := usecase.RunFilter{Repo: "example/ci"}
+		resource := resourcePath(filter.Repo, "actions/runs")
+		key := cacheKey("", client.requestURL(resource, runQuery(filter)))
+		client.disk.store(key, cacheEntry{etag: `"invalid"`, body: []byte("[]"), immutable: immutable})
+		runs, err := client.ListRuns(context.Background(), filter)
+		if err != nil || len(runs) != 1 || runs[0].ID != 30433642 {
+			t.Fatalf("immutable=%v, refetched runs = %+v, %v", immutable, runs, err)
+		}
+		got, ok := client.disk.load(key)
+		if !ok || got.etag != `"valid"` {
+			t.Fatalf("invalid entry was not replaced: %+v, %v", got, ok)
+		}
+	}
+}
+
 func TestFinishedAttemptUsesDiskAndRerunDoesNot(t *testing.T) {
 	const repo = "example/ci"
 	const runID = 30433642

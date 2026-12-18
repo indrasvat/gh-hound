@@ -240,7 +240,7 @@ func (s LaunchService) Resolve(ctx context.Context, request LaunchRequest) Launc
 		} else {
 			result.RepoRuns = s.sniffRepoRuns(ctx, result.Repo, perPage, actor)
 		}
-		if notice := repoActivityNotice(result.Branch, runs, result.RepoRuns); notice != "" {
+		if notice := RepoActivityNotice(result.Branch, runs, result.RepoRuns); notice != "" {
 			result.Notice = notice
 		}
 	} else {
@@ -394,7 +394,7 @@ func hasInProgress(runs []model.Run) bool {
 	return false
 }
 
-func repoActivityNotice(branch string, branchRuns []model.Run, repoRuns []model.Run) string {
+func RepoActivityNotice(branch string, branchRuns []model.Run, repoRuns []model.Run) string {
 	if len(repoRuns) == 0 {
 		return ""
 	}
