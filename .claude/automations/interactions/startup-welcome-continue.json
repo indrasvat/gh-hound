@@ -1,0 +1,4 @@
+{
+  "contains": ["picking up the scent", "ctrl+c quit"],
+  "forbid": ["Press Enter to continue"]
+}

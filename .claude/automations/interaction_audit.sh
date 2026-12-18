@@ -65,6 +65,8 @@ scenarios=(
   palette-utf8-backspace
   help-toggle
   startup-frame
+  startup-welcome
+  startup-welcome-continue
   failure-cut-scroll
   failure-scroll-grow
   log-range-search
@@ -107,14 +109,14 @@ adapter_for() {
 
 welcome_for() {
   case "$1" in
-    welcome-enter) printf 'true' ;;
+    welcome-enter | startup-welcome*) printf 'true' ;;
     *) printf 'false' ;;
   esac
 }
 
 keys_for() {
   case "$1" in
-    welcome-enter) printf 'enter' ;;
+    welcome-enter | startup-welcome-continue) printf 'enter' ;;
     global-help) printf '?' ;;
     global-palette) printf ':' ;;
     overlay-esc) printf '? : esc' ;;
@@ -178,7 +180,7 @@ keys_for() {
 # before it lands.
 args_for() {
   case "$1" in
-    startup-frame) printf -- '--latency 5s' ;;
+    startup-frame | startup-welcome*) printf -- '--latency 5s' ;;
     # A branch the fake has no runs on: the launch falls back to all
     # branches; s returns to the branch, whose long name crowds the header.
     runs-branch-miss | runs-branch-miss-scope) printf -- '--branch indrasvat/a-long-branch-name-that-crowds-the-runs-header --actor @me' ;;
@@ -264,6 +266,7 @@ export TERM=xterm-256color
 export COLORTERM=truecolor
 export CLICOLOR_FORCE=1
 export HOUND_WELCOME="$welcome"
+export XDG_STATE_HOME="$config_root/$scenario/state"
 export GH_HOUND_ARTIFACT_DIR=/tmp/hound-ia-dl
 unset NO_COLOR
 "$abs_bin" __vqa-tui --scenario "$adapter" $args
@@ -277,13 +280,19 @@ RUNNER
   }
   trap cleanup EXIT
   shux pane set-size -s "$session" --cols "$cols" --rows "$rows" >/dev/null
-  shux pane wait-for -s "$session" --text 'hound' --timeout-ms 20000 >/dev/null
+  case "$scenario" in
+    startup-welcome*)
+      shux pane wait-for -s "$session" --text 'Press Enter to continue' --timeout 2s >/dev/null ;;
+    *) shux pane wait-for -s "$session" --text 'hound' --timeout-ms 20000 >/dev/null ;;
+  esac
   sleep 0.1
   for key in $(keys_for "$scenario"); do
     send_key "$session" "$key"
     case "$scenario:$key" in
       watch-done-timestamps:w)
         shux pane wait-for -s "$session" -p "$pane" --text 'watch · CI #570' --timeout 8s >/dev/null ;;
+      startup-welcome-continue:enter)
+        shux pane wait-for -s "$session" -p "$pane" --text 'picking up the scent' --timeout 1s >/dev/null ;;
       # enter opens detail and l fetches a log: let the load land, or the
       # next key reaches a screen it was not meant for. Bounded, since a
       # spinner never goes quiet.
