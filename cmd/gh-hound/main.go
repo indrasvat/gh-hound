@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -12,6 +13,7 @@ import (
 	"os/signal"
 	"path/filepath"
 	goruntime "runtime"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -121,8 +123,8 @@ type cliOptions struct {
 	Envs          []string
 	Comment       string
 	WatchTimeout  time.Duration
-	// perPage is config's per_page, set where a listing is built.
-	perPage int
+	// triageOverride is non-nil only when the user passes --triage.
+	triageOverride *int
 	// palette is the TTY's colours, read once by runTUI: the writer
 	// downsamples to it and the theme picks its fills for it.
 	palette theme.Palette
@@ -503,11 +505,15 @@ func newVersionCommand(stdout io.Writer, info buildInfo) *cobra.Command {
 }
 
 func newRunsCommand(runtime commandRuntime, options *cliOptions) *cobra.Command {
+	var triageLimit int
 	cmd := &cobra.Command{
 		Use:   "runs",
 		Short: "List GitHub Actions runs",
 		RunE: func(cmd *cobra.Command, args []string) error {
 			applyEnv(options, runtime.Env, cmd.Flags().Changed)
+			if cmd.Flags().Changed("triage") {
+				options.triageOverride = &triageLimit
+			}
 			return writeResult(cmd.Context(), runtime.Stdout, *options, runtime)
 		},
 	}
@@ -517,6 +523,7 @@ func newRunsCommand(runtime commandRuntime, options *cliOptions) *cobra.Command 
 	cmd.Flags().BoolVar(&options.WithApprovals, "approvals", false, "include pending_environments for waiting runs (one pending-deployments call per waiting run)")
 	cmd.Flags().Int64Var(&options.RunID, "run", 0, "inspect a single run by ID (any branch)")
 	cmd.Flags().IntVar(&options.Attempt, "attempt", 0, "target a specific run attempt for failure triage (requires --run)")
+	cmd.Flags().IntVar(&triageLimit, "triage", config.Default().TriageLimit, "fully triage up to N red runs in a listing (0 disables, env HOUND_TRIAGE_LIMIT)")
 	return cmd
 }
 
@@ -2330,12 +2337,15 @@ func keyName(input []byte) string {
 	}
 }
 
-func defaultConfig(lookup ...func(string) (string, bool)) (config.Config, error) {
-	env := os.LookupEnv
-	if len(lookup) > 0 && lookup[0] != nil {
-		env = lookup[0]
+func defaultConfig(env func(string) (string, bool)) (config.Config, error) {
+	return loadCLIConfig(env, config.Overrides{})
+}
+
+func loadCLIConfig(env func(string) (string, bool), overrides config.Overrides) (config.Config, error) {
+	if env == nil {
+		env = os.LookupEnv
 	}
-	return config.Load(config.LoadOptions{Path: configPath(env), LookupEnv: env})
+	return config.Load(config.LoadOptions{Path: configPath(env), LookupEnv: env, Overrides: overrides})
 }
 
 // configError is a bad config.toml as a validation refusal, for the
@@ -2432,13 +2442,12 @@ func resultForOptions(ctx context.Context, options cliOptions, runtime commandRu
 		}
 		options.Actor = actor
 	}
-	cfg, err := defaultConfig(runtime.Env)
+	cfg, err := loadCLIConfig(runtime.Env, config.Overrides{TriageLimit: options.triageOverride})
 	if err != nil {
 		return render.Result{}, err
 	}
-	options.perPage = cfg.PerPage
 	if options.Fake == "" {
-		return liveResult(ctx, options, runtime)
+		return liveResult(ctx, options, runtime, cfg)
 	}
 	scenario := normalizedScenario(options)
 	if scenario == "api_error" || scenario == "network_error" || scenario == "rate_limited" {
@@ -2450,7 +2459,7 @@ func resultForOptions(ctx context.Context, options cliOptions, runtime commandRu
 			Repo: firstNonEmpty(options.Repo, "indrasvat/gh-hound"), Branch: firstNonEmpty(options.Branch, "main"), Actor: "indrasvat",
 		}}
 		options.Fake = ""
-		return liveResult(ctx, options, runtime)
+		return liveResult(ctx, options, runtime, cfg)
 	}
 	return fakeResult(options, scenario), nil
 }
@@ -2493,7 +2502,7 @@ func resolveTarget(ctx context.Context, options cliOptions, runtime commandRunti
 	return resolvedTarget{github: githubClient, repo: repo, branch: branch, close: closeTrace}, nil
 }
 
-func liveResult(ctx context.Context, options cliOptions, runtime commandRuntime) (render.Result, error) {
+func liveResult(ctx context.Context, options cliOptions, runtime commandRuntime, cfg config.Config) (render.Result, error) {
 	target, err := resolveTarget(ctx, options, runtime)
 	if err != nil {
 		return render.Result{}, err
@@ -2532,7 +2541,7 @@ func liveResult(ctx context.Context, options cliOptions, runtime commandRuntime)
 		return render.Result{Repo: repo, Branch: branch, Runs: renderSingle}, nil
 	}
 
-	filter := usecase.RunFilter{Repo: repo, Branch: branch, PerPage: options.perPage}
+	filter := usecase.RunFilter{Repo: repo, Branch: branch, PerPage: cfg.PerPage}
 	if options.Actor != "" {
 		login, err := usecase.ResolveActor(ctx, githubClient, options.Actor)
 		if err != nil {
@@ -2553,7 +2562,7 @@ func liveResult(ctx context.Context, options cliOptions, runtime commandRuntime)
 	}
 	runs = filterRunsByConclusion(runs, options.Status)
 	renderRuns := mapRenderRuns(runs)
-	attachFailures(ctx, usecase.TriageService{GitHub: githubClient}, repo, runs, renderRuns)
+	attachFailures(ctx, usecase.TriageService{GitHub: githubClient}, repo, runs, renderRuns, cfg.TriageLimit)
 	if options.WithArtifacts {
 		attachArtifacts(ctx, usecase.ArtifactsService{GitHub: githubClient}, repo, runs, renderRuns)
 	}
@@ -2801,24 +2810,41 @@ func approveHeldRuns(ctx context.Context, service usecase.ActionService, repo st
 // --all listing stays fast without hammering the API.
 const triageWorkers = 4
 
-// attachFailures fills failed[] for actionable runs in place. A triage
+// attachFailures fills failed[] for the newest red runs that need job data. A triage
 // error leaves that run's failed[] empty instead of failing the whole
 // listing; the run conclusion and exit code still signal the failure.
-func attachFailures(ctx context.Context, triage usecase.TriageService, repo string, runs []model.Run, out []render.Run) {
+func attachFailures(ctx context.Context, triage usecase.TriageService, repo string, runs []model.Run, out []render.Run, limit int) {
+	var red []int
+	for i, run := range runs {
+		if run.Conclusion.Failing() && out[i].Verdict != string(model.VerdictNeverRan) {
+			red = append(red, i)
+		}
+	}
+	slices.SortFunc(red, func(i, j int) int {
+		if order := runs[j].CreatedAt.Compare(runs[i].CreatedAt); order != 0 {
+			return order
+		}
+		return cmp.Compare(runs[j].ID, runs[i].ID)
+	})
+	limit = min(limit, len(red))
+	shellRepo := "'" + strings.ReplaceAll(repo, "'", "'\\''") + "'"
+	for _, i := range red[limit:] {
+		out[i].Triage = "skipped"
+		out[i].TriageCommand = fmt.Sprintf("gh hound runs -R %s --run %d --json", shellRepo, runs[i].ID)
+	}
+
 	semaphore := make(chan struct{}, triageWorkers)
 	var wg sync.WaitGroup
-	for i, run := range runs {
-		wg.Add(1)
-		go func(i int, run model.Run) {
-			defer wg.Done()
+	for _, i := range red[:limit] {
+		wg.Go(func() {
 			semaphore <- struct{}{}
 			defer func() { <-semaphore }()
-			result, err := triage.LoadRunTriage(ctx, repo, run, 0)
+			result, err := triage.LoadRunTriage(ctx, repo, runs[i], 0)
 			if err != nil {
 				return
 			}
 			applyTriage(&out[i], result)
-		}(i, run)
+		})
 	}
 	wg.Wait()
 }

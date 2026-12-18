@@ -55,6 +55,9 @@ type Run struct {
 	// reachable.
 	Verdict string `json:"verdict,omitempty" xml:"verdict,attr,omitempty"`
 	Reason  string `json:"reason,omitempty" xml:"reason,attr,omitempty"`
+	// Triage is "skipped" when a red run fell outside the listing limit.
+	Triage        string `json:"triage,omitempty" xml:"triage,attr,omitempty"`
+	TriageCommand string `json:"triage_command,omitempty" xml:"triage_command,attr,omitempty"`
 	// Actor started the run; TriggeringActor started its latest
 	// attempt (a re-run can differ). Empty when GitHub reports none.
 	Actor           string     `json:"actor" xml:"actor,attr"`
@@ -389,6 +392,11 @@ func writeMarkdown(w io.Writer, result Result) error {
 		title := strings.TrimSpace(fmt.Sprintf("%s #%d", run.Workflow, run.RunNumber))
 		if _, err := fmt.Fprintf(w, "## %s\n\n- Status: `%s`\n- Conclusion: `%s`\n- Actor: %s\n- Triggering actor: %s\n- URL: %s\n", title, run.Status, run.Conclusion, markdownLogin(run.Actor), markdownLogin(run.TriggeringActor), run.HTMLURL); err != nil {
 			return err
+		}
+		if run.Triage == "skipped" {
+			if _, err := fmt.Fprintf(w, "- Triage skipped. Inspect this run with `%s`.\n", run.TriageCommand); err != nil {
+				return err
+			}
 		}
 		for _, failure := range run.Failed {
 			if _, err := fmt.Fprintf(w, "\n### %s · %s\n\nExit code: `%d`\n\n```text\n%s\n```\n", failure.Job, failure.Step, failure.ExitCode, failure.LogExcerpt); err != nil {

@@ -80,7 +80,7 @@ Branch on `diagnostic.kind == "target_mismatch"` before concluding that CI is ab
 | Code | Meaning | Agent action |
 | ---: | --- | --- |
 | 0 | all selected runs are green or no action is needed | continue |
-| 1 | at least one selected run failed or needs action | inspect `runs[].failed[]` and fix |
+| 1 | at least one selected run failed or needs action | inspect `runs[].failed[]` or use `triage_command` if triage was skipped |
 | 2 | API, network, config, or render error | retry or report infrastructure error |
 | 3 | a selected run is still pending/running | wait, poll, or call `watch` |
 
@@ -296,7 +296,8 @@ Each run includes:
 - `status`, `conclusion`, `created_at`, `html_url`.
 - `actor` (who started the run) and `triggering_actor` (who started its latest attempt — different after a re-run by someone else). Both are always present; an empty string means GitHub reported none.
 - `failed[]` entries with `job`, `step`, `exit_code`, `annotations[]`, `log_excerpt`, and — when the job log has repeating lines — `repeats[]`.
-- On a red run, `verdict` says why it is red and `reason` names the cause (both absent on runs that are not red, and when the jobs could not be read). `conclusion` stays exactly as GitHub reports it.
+- On a red run, `verdict` says why it is red and `reason` names the cause. A verdict that needs job details is absent when those details are unavailable. `conclusion` stays exactly as GitHub reports it.
+- A `runs` listing fully triages the newest five red runs on the page that need job details by default. Runs already classified as `never_ran` from their run fields keep their verdict and use no slot. Adjust the limit with `runs --triage N`, `HOUND_TRIAGE_LIMIT`, or `triage_limit` in config. Red runs past that limit carry `triage: "skipped"` and an empty `failed[]`. Follow their `triage_command` to inspect an exact run, which always gets full triage. `--triage 0` skips all listing triage.
 
 | `verdict` | `reason` | Means | Agent action | Exit |
 |---|---|---|---|---|

@@ -712,7 +712,7 @@ func TestRunsJSONNamesWhyEachRedRunIsRed(t *testing.T) {
 		}
 		return code, runs
 	}
-	code, runs := run("--all")
+	code, runs := run("--all", "--triage", "30")
 	if code != 1 {
 		t.Fatalf("--all exit = %d, want 1: a code failure is listed beside the held runs", code)
 	}

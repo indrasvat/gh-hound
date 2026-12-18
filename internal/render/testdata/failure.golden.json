@@ -32,6 +32,23 @@
           "log_excerpt": "--- FAIL: TestLexIdent/trailing_underscore ..."
         }
       ]
+    },
+    {
+      "id": 30433641,
+      "workflow": "CI",
+      "run_number": 570,
+      "event": "pull_request",
+      "head_branch": "fix/parser",
+      "head_sha": "a1b2c3d",
+      "status": "completed",
+      "conclusion": "failure",
+      "triage": "skipped",
+      "triage_command": "gh hound runs -R 'indrasvat/gh-ghent' --run 30433641 --json",
+      "actor": "indrasvat",
+      "triggering_actor": "indrasvat",
+      "created_at": "2026-06-07T17:41:00Z",
+      "html_url": "https://github.com/indrasvat/gh-ghent/actions/runs/30433641",
+      "failed": []
     }
   ]
 }
