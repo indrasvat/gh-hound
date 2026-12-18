@@ -112,6 +112,8 @@ func TestFinishedAttemptUsesDiskAndRerunDoesNot(t *testing.T) {
 				"399444496", "399444497", `"completed"`, `"in_progress"`,
 				`"failure"`, `null`,
 			).Replace(jobsFixture))
+		case resource + "runs/30433642/jobs":
+			writeJSON(w, strings.ReplaceAll(jobsFixture, "399444496", "399444497"))
 		case resource + "jobs/399444496/logs", resource + "jobs/399444497/logs":
 			_, _ = w.Write([]byte("job text"))
 		case "/repos/" + repo + "/check-runs/399444496/annotations":
@@ -128,6 +130,7 @@ func TestFinishedAttemptUsesDiskAndRerunDoesNot(t *testing.T) {
 	if _, err := client.GetRun(ctx, repo, runID); err != nil {
 		t.Fatal(err)
 	}
+	previous := client
 	for i := range 2 {
 		jobs, err := client.ListJobsForAttempt(ctx, repo, runID, 1)
 		if err != nil || len(jobs) != 1 || jobs[0].ID != jobID {
@@ -145,7 +148,11 @@ func TestFinishedAttemptUsesDiskAndRerunDoesNot(t *testing.T) {
 		client = NewClientWithOptions(server.URL, server.Client(), opts)
 	}
 	attempt.Store(2)
-	for want := int64(7); want <= 10; want += 3 {
+	latestJobs, err := previous.ListJobs(ctx, repo, runID)
+	if err != nil || len(latestJobs) != 1 || latestJobs[0].ID != jobID+1 {
+		t.Fatalf("latest jobs after rerun = %+v, %v", latestJobs, err)
+	}
+	for want := int64(8); want <= 11; want += 3 {
 		run, err := client.GetRun(ctx, repo, runID)
 		if err != nil || run.RunAttempt != 2 {
 			t.Fatalf("latest run = %+v, %v", run, err)

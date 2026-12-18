@@ -30,7 +30,6 @@ type Client struct {
 	disk             diskCache
 	cacheScope       func() string
 	finishedAttempts sync.Map
-	finishedLatest   sync.Map
 	finishedJobs     sync.Map
 	trace            traceOptions
 	metaMu           sync.RWMutex
@@ -143,18 +142,12 @@ func (c *Client) GetRun(ctx context.Context, repo string, runID int64) (model.Ru
 	if err != nil {
 		return model.Run{}, err
 	}
-	c.observeLatestRun(repo, run)
+	c.observeRun(repo, run)
 	return run, nil
 }
 
 func (c *Client) ListJobs(ctx context.Context, repo string, runID int64) ([]model.Job, error) {
-	run := runResource(repo, runID)
-	if c.disk.dir != "" {
-		if attempt, ok := c.finishedLatest.Load(run); ok {
-			return c.ListJobsForAttempt(ctx, repo, runID, attempt.(int))
-		}
-	}
-	resource := run + "/jobs"
+	resource := runResource(repo, runID) + "/jobs"
 	return c.listJobsPaginated(ctx, repo, resource, url.Values{"filter": []string{"latest"}}, nil)
 }
 

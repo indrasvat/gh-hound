@@ -62,23 +62,13 @@ func (c *Client) observeRun(repo string, run model.Run) {
 	}
 }
 
-func (c *Client) observeLatestRun(repo string, run model.Run) {
-	c.observeRun(repo, run)
-	resource := runResource(repo, run.ID)
-	if run.Status == model.StatusCompleted {
-		c.finishedLatest.Store(resource, max(1, run.RunAttempt))
-	} else {
-		c.finishedLatest.Delete(resource)
-	}
-}
-
 func (c *Client) observeRuns(repo string, decoded []runDTO) ([]model.Run, error) {
 	runs, err := mapRuns(decoded)
 	if err != nil {
 		return nil, err
 	}
 	for _, run := range runs {
-		c.observeLatestRun(repo, run)
+		c.observeRun(repo, run)
 	}
 	return runs, nil
 }

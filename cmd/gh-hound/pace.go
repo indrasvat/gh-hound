@@ -118,7 +118,11 @@ func writePaceResult(ctx context.Context, w io.Writer, options cliOptions, runti
 	now := time.Now()
 	assessed := usecase.AssessPace(run, baseline, now)
 	if steps {
-		jobs, err := githubClient.ListJobs(ctx, repo, run.ID)
+		attempt := 0
+		if run.Status == model.StatusCompleted {
+			attempt = run.RunAttempt
+		}
+		jobs, err := usecase.CompletedAttemptJobs(ctx, githubClient, repo, run.ID, attempt)
 		if err != nil {
 			return refuse(diffErrorKind(err), err.Error())
 		}
@@ -275,26 +279,37 @@ func wholeSeconds(d time.Duration) int64 {
 type sessionJobs struct {
 	lister usecase.PaceJobLister
 	mu     sync.Mutex
-	jobs   map[int64][]model.Job
+	jobs   map[paceJobKey][]model.Job
+}
+
+type paceJobKey struct {
+	repo    string
+	runID   int64
+	attempt int
 }
 
 func newSessionJobs(lister usecase.PaceJobLister) *sessionJobs {
-	return &sessionJobs{lister: lister, jobs: map[int64][]model.Job{}}
+	return &sessionJobs{lister: lister, jobs: map[paceJobKey][]model.Job{}}
 }
 
 func (c *sessionJobs) ListJobs(ctx context.Context, repo string, runID int64) ([]model.Job, error) {
+	return c.ListCompletedJobsForAttempt(ctx, repo, runID, 0)
+}
+
+func (c *sessionJobs) ListCompletedJobsForAttempt(ctx context.Context, repo string, runID int64, attempt int) ([]model.Job, error) {
+	key := paceJobKey{repo: repo, runID: runID, attempt: attempt}
 	c.mu.Lock()
-	jobs, ok := c.jobs[runID]
+	jobs, ok := c.jobs[key]
 	c.mu.Unlock()
 	if ok {
 		return jobs, nil
 	}
-	jobs, err := c.lister.ListJobs(ctx, repo, runID)
+	jobs, err := usecase.CompletedAttemptJobs(ctx, c.lister, repo, runID, attempt)
 	if err != nil {
 		return nil, err
 	}
 	c.mu.Lock()
-	c.jobs[runID] = jobs
+	c.jobs[key] = jobs
 	c.mu.Unlock()
 	return jobs, nil
 }

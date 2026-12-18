@@ -180,6 +180,13 @@ func (c *Client) ListJobsForAttempt(ctx context.Context, repo string, runID int6
 	})
 }
 
+// ListCompletedJobsForAttempt reads a pinned attempt the caller knows is
+// complete, even when it was discovered through a cached Pace baseline.
+func (c *Client) ListCompletedJobsForAttempt(ctx context.Context, repo string, runID int64, attempt int) ([]model.Job, error) {
+	c.finishedAttempts.Store(attemptResource(repo, runID, attempt), true)
+	return c.ListJobsForAttempt(ctx, repo, runID, attempt)
+}
+
 // listJobsPaginated walks every page so large matrix runs cannot hide
 // failing jobs past page one.
 func (c *Client) listJobsPaginated(ctx context.Context, repo, resource string, base url.Values, policy func() diskMode) ([]model.Job, error) {
