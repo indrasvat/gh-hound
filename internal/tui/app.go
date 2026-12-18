@@ -750,6 +750,15 @@ func (a App) translateKey(key string) string {
 	return key
 }
 
+// WelcomeKeyNeedsLaunch reports whether a palette choice needs the resolved app.
+func (a App) WelcomeKeyNeedsLaunch(key string) bool {
+	if a.TopOverlay() != OverlayPalette || key != "enter" {
+		return false
+	}
+	intent := a.palette.Update(palette.KeyMsg{Key: key}).Intent
+	return intent.Route != "" && intent.Route != "theme"
+}
+
 func (a App) Update(msg KeyMsg) (out App, handled bool) {
 	// Background results apply on the keypress path too, not only on
 	// poll ticks, so a ready section/poll lands as soon as the next key

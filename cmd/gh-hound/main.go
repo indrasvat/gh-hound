@@ -1333,7 +1333,7 @@ func runTUI(ctx context.Context, runtime commandRuntime, info buildInfo, options
 				if screen == &preview {
 					// Palette selections may need runs. Accept the key
 					// now and execute the action in the resolved app.
-					paletteSelection := preview.TopOverlay() == tui.OverlayPalette && event.key == "enter"
+					paletteSelection := preview.WelcomeKeyNeedsLaunch(event.key)
 					handled := true
 					if !paletteSelection {
 						preview, handled = preview.Update(tui.KeyMsg{Key: event.key})

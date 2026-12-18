@@ -198,18 +198,22 @@ func TestWelcomePaletteDefersActionsUntilTheLaunchIsReady(t *testing.T) {
 }
 
 func TestWelcomeLoadingUsesTheThemeVisibleBeforeEnter(t *testing.T) {
-	out, keys, github, _ := startBlockedTUIWithEnv(t, map[string]string{
-		"XDG_STATE_HOME": t.TempDir(), "TERM": "xterm-256color", "COLORTERM": "truecolor",
-	})
-	waitForRunsRequest(t, github)
-	if _, err := io.WriteString(keys, "T\r"); err != nil {
-		t.Fatal(err)
-	}
-	waitForOutput(t, out, "picking up the scent")
-	boneLabel := lipgloss.NewStyle().Foreground(lipgloss.Color(theme.ForMode(theme.ModeBone).Muted)).
-		Render(" picking up the scent…")
-	if !strings.Contains(out.String(), boneLabel) {
-		t.Fatal("the loading frame reverted to the launch theme")
+	for name, typed := range map[string]string{"shortcut": "T\r", "palette": ":theme\r\r"} {
+		t.Run(name, func(t *testing.T) {
+			out, keys, github, _ := startBlockedTUIWithEnv(t, map[string]string{
+				"XDG_STATE_HOME": t.TempDir(), "TERM": "xterm-256color", "COLORTERM": "truecolor",
+			})
+			waitForRunsRequest(t, github)
+			if _, err := io.WriteString(keys, typed); err != nil {
+				t.Fatal(err)
+			}
+			waitForOutput(t, out, "picking up the scent")
+			boneLabel := lipgloss.NewStyle().Foreground(lipgloss.Color(theme.ForMode(theme.ModeBone).Muted)).
+				Render(" picking up the scent…")
+			if !strings.Contains(out.String(), boneLabel) {
+				t.Fatal("the loading frame used the theme from before the toggle")
+			}
+		})
 	}
 }
 
