@@ -404,6 +404,7 @@ func newInteractCommand(stdout io.Writer) *cobra.Command {
 func newVQATUICommand(runtime commandRuntime, info buildInfo) *cobra.Command {
 	var scenario, actor, configHome, branch string
 	var latency time.Duration
+	var cachedLaunch bool
 	cmd := &cobra.Command{
 		Use:    "__vqa-tui",
 		Hidden: true,
@@ -424,8 +425,8 @@ func newVQATUICommand(runtime commandRuntime, info buildInfo) *cobra.Command {
 			runtime.Env = fixtureConfigEnv(runtime.Env, configHome)
 			adapter := fake.New(fake.Scenario(scenario))
 			runtime.GitHub = adapter
-			if latency > 0 {
-				runtime.GitHub = slowGitHub{Adapter: adapter, latency: latency}
+			if latency > 0 || cachedLaunch {
+				runtime.GitHub = slowGitHub{Adapter: adapter, latency: latency, cachedLaunch: cachedLaunch}
 			}
 			runtime.Repo = staticRepositoryContext{
 				context: usecase.RepositoryContext{
@@ -440,6 +441,7 @@ func newVQATUICommand(runtime commandRuntime, info buildInfo) *cobra.Command {
 	cmd.Flags().StringVar(&scenario, "scenario", string(fake.ScenarioFailing), "fake adapter scenario for PTY VQA")
 	cmd.Flags().StringVar(&actor, "actor", "", "launch actor filter (login or @me)")
 	cmd.Flags().DurationVar(&latency, "latency", 0, "delay every runs listing and identity lookup, to rehearse loading and stale results")
+	cmd.Flags().BoolVar(&cachedLaunch, "cached-launch", false, "serve the fixture runs before the delayed refresh")
 	cmd.Flags().StringVar(&branch, "branch", "main", "the checkout's branch; one the fixture has no runs on rehearses the branch-miss fallback")
 	cmd.Flags().StringVar(&configHome, "config-home", "", "read <dir>/gh-hound/config.toml instead of no config file")
 	return cmd
@@ -461,7 +463,8 @@ func fixtureConfigEnv(env func(string) (string, bool), configHome string) func(s
 // see loading states and out-of-order results. Cancellation still wins.
 type slowGitHub struct {
 	*fake.Adapter
-	latency time.Duration
+	latency      time.Duration
+	cachedLaunch bool
 }
 
 func (g slowGitHub) wait(ctx context.Context) error {
@@ -478,6 +481,14 @@ func (g slowGitHub) ListRuns(ctx context.Context, filter usecase.RunFilter) ([]m
 		return nil, err
 	}
 	return g.Adapter.ListRuns(ctx, filter)
+}
+
+func (g slowGitHub) CachedRuns(ctx context.Context, filter usecase.RunFilter) ([]model.Run, bool) {
+	if !g.cachedLaunch {
+		return nil, false
+	}
+	runs, err := g.Adapter.ListRuns(ctx, filter)
+	return runs, err == nil
 }
 
 func (g slowGitHub) AuthenticatedLogin(ctx context.Context) (string, error) {

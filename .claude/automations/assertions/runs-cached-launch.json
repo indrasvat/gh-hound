@@ -1,0 +1,9 @@
+{
+  "contains": [
+    "CI · fix: debounce the poller",
+    "▌#700",
+    "CI · fix: flaky lexer test",
+    "CodeQL · nightly scan",
+    "0 running · 8 stale"
+  ]
+}
