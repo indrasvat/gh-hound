@@ -1242,9 +1242,18 @@ func runTUI(ctx context.Context, runtime commandRuntime, info buildInfo, options
 	renderer := newFrameRenderer(out)
 	renderer.SetSize(width, height)
 	startup := tui.NewStartup(cfg, options.Repo, options.palette)
+	ui := tui.Options{Config: cfg, Keymap: keymap, Palette: options.palette, Build: build}
+	var preview tui.App
 	var screen interface {
 		ViewSize(width, height int) string
-	} = startup
+	} = &startup
+	if cfg.Welcome {
+		ui.FirstWelcome = claimFirstWelcome(runtime)
+		// The welcome route uses only local content. Give it the same
+		// theme, chrome and keys as the app being built behind it.
+		preview = tui.NewApp(ui).WithViewport(width, height)
+		screen = &preview
+	}
 	paint := func() error {
 		if runtime.IsTTY {
 			return renderer.Render(screen.ViewSize(width, height))
@@ -1278,7 +1287,7 @@ func runTUI(ctx context.Context, runtime commandRuntime, info buildInfo, options
 		prepared, closeTrace, err := runtimeWithGitHubClient(runtime, options)
 		var app tui.App
 		if err == nil {
-			app, err = defaultTUIApp(appCtx, prepared, build, options)
+			app, err = buildTUIApp(appCtx, prepared, options, ui)
 		}
 		select {
 		case ready <- built{app, closeTrace, err}:
@@ -1293,6 +1302,7 @@ func runTUI(ctx context.Context, runtime commandRuntime, info buildInfo, options
 	ticker := time.NewTicker(startup.PollInterval())
 	defer ticker.Stop()
 	var typed []string
+	previewed := 0
 	var app tui.App
 	var launchOutcome error
 	inputEnded := false
@@ -1302,6 +1312,9 @@ func runTUI(ctx context.Context, runtime commandRuntime, info buildInfo, options
 			return context.Cause(ctx)
 		case <-resizeEvents:
 			resize()
+			if screen == &preview {
+				preview = preview.WithViewport(width, height)
+			}
 			if err := paint(); err != nil {
 				return err
 			}
@@ -1317,10 +1330,24 @@ func runTUI(ctx context.Context, runtime commandRuntime, info buildInfo, options
 				return nil
 			} else {
 				typed = append(typed, event.key)
+				if screen == &preview {
+					var handled bool
+					preview, handled = preview.Update(tui.KeyMsg{Key: event.key})
+					previewed = len(typed)
+					if preview.Route() != tui.RouteWelcome {
+						startup.ShowLoading()
+						screen = &startup
+					}
+					if handled {
+						if err := paint(); err != nil {
+							return err
+						}
+					}
+				}
 			}
 		case <-ticker.C:
 			// Only a terminal animates; elsewhere each frame is printed.
-			if !runtime.IsTTY {
+			if !runtime.IsTTY || screen == &preview {
 				continue
 			}
 			if err := paint(); err != nil {
@@ -1351,10 +1378,18 @@ func runTUI(ctx context.Context, runtime commandRuntime, info buildInfo, options
 	defer func() { app.Shutdown() }()
 	app = app.WithViewport(width, height)
 	screen = &app
+	// These keys already changed the preview. Apply them to the real
+	// app before its first paint so a dismissed welcome never flashes back.
+	for _, key := range typed[:previewed] {
+		if app.ShouldQuit() {
+			return launchOutcome
+		}
+		app, _ = app.Update(tui.KeyMsg{Key: key})
+	}
 	if err := paint(); err != nil {
 		return err
 	}
-	for _, key := range typed {
+	for _, key := range typed[previewed:] {
 		if app.ShouldQuit() {
 			return launchOutcome
 		}
@@ -1569,13 +1604,11 @@ func escapeSequence(b []byte) int {
 	return -1
 }
 
-func defaultTUIApp(ctx context.Context, runtime commandRuntime, build tui.BuildInfo, options cliOptions) (tui.App, error) {
-	cfg, keymap, err := tuiConfig(runtime.Env)
-	if err != nil {
-		return tui.App{}, err
-	}
+func buildTUIApp(ctx context.Context, runtime commandRuntime, options cliOptions, ui tui.Options) (tui.App, error) {
+	cfg := ui.Config
 	actor := ""
 	if options.Actor != "" {
+		var err error
 		if actor, err = usecase.NormalizeActor(options.Actor); err != nil {
 			return tui.App{}, fmt.Errorf("--actor: %w", err)
 		}
@@ -1614,11 +1647,12 @@ func defaultTUIApp(ctx context.Context, runtime commandRuntime, build tui.BuildI
 	})
 	paceJobs := newSessionJobs(githubClient)
 	return tui.NewApp(tui.Options{
-		Config:  cfg,
-		Keymap:  keymap,
-		Palette: options.palette,
-		Build:   build,
-		Launch:  launch,
+		Config:       cfg,
+		Keymap:       ui.Keymap,
+		Palette:      ui.Palette,
+		Build:        ui.Build,
+		FirstWelcome: ui.FirstWelcome,
+		Launch:       launch,
 		RunsResolver: func(loadCtx context.Context, filter usecase.RunFilter) ([]model.Run, error) {
 			if filter.PerPage == 0 {
 				filter.PerPage = cfg.PerPage

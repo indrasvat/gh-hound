@@ -177,6 +177,11 @@ func NewStartup(cfg config.Config, repo string, palette theme.Palette) Startup {
 	}
 }
 
+// ShowLoading skips the grace period when Enter dismisses the welcome banner.
+func (s *Startup) ShowLoading() {
+	s.load.started = time.Now().Add(-loadGraceDelay)
+}
+
 func (s Startup) ViewSize(width, height int) string {
 	body := loadingBody(s.theme, s.load, contentWidth(width), time.Now())
 	return frameViewSize(s.theme, "hound", s.repo, "", body, keys.FooterForScreen(keys.ScreenStartup), width, height, true)

@@ -87,6 +87,7 @@ type Options struct {
 	// for it (theme.Theme.For).
 	Palette        theme.Palette
 	Build          BuildInfo
+	FirstWelcome   bool
 	Launch         usecase.LaunchContext
 	DetailResolver func(context.Context, model.Run) (detail.Model, error)
 	RunsResolver   func(context.Context, usecase.RunFilter) ([]model.Run, error)
@@ -169,6 +170,7 @@ type App struct {
 	overlays          []Overlay
 	inputMode         bool
 	quit              bool
+	firstWelcome      bool
 	welcomeDismissed  bool
 	refreshCount      int
 	pollInterval      time.Duration
@@ -612,6 +614,7 @@ func NewApp(options Options) App {
 		keymap:                    options.Keymap,
 		colors:                    options.Palette,
 		build:                     options.Build,
+		firstWelcome:              options.FirstWelcome,
 		theme:                     theme.ForMode(theme.Mode(cfg.Theme)).For(options.Palette),
 		routes:                    []Route{route},
 		pollInterval:              initialPollInterval(cfg),
@@ -4844,7 +4847,10 @@ func (a App) overlayView(width, height int) string {
 func (a App) chromeParts() (string, string, string) {
 	switch a.Route() {
 	case RouteWelcome:
-		return "hound", "welcome · first run", a.build.Version
+		if a.firstWelcome {
+			return "hound", "welcome · first run", a.build.Version
+		}
+		return "hound", "welcome", a.build.Version
 	case RouteDetail:
 		return "hound", detailContext(a.detail.Run), shortSHA(a.detail.Run.HeadSHA)
 	case RouteFailure:

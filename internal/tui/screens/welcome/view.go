@@ -28,7 +28,13 @@ func View(model Model, widths ...int) string {
 	accent := lipgloss.NewStyle().Foreground(lipgloss.Color(th.Mark[1])).Bold(true)
 	dim := lipgloss.NewStyle().Foreground(lipgloss.Color(th.Subtle))
 
-	for line := range strings.SplitSeq(strings.TrimRight(banner.RenderMarkTheme(th), "\n"), "\n") {
+	logo := strings.Split(banner.RenderMarkTheme(th), "\n")
+	logoWidth := 0
+	for _, line := range logo {
+		logoWidth = max(logoWidth, ansi.StringWidth(line))
+	}
+	for _, line := range logo {
+		line += strings.Repeat(" ", logoWidth-ansi.StringWidth(line))
 		out.WriteString(center(line, width))
 		out.WriteString("\n")
 	}
