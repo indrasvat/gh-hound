@@ -1,0 +1,1 @@
+{"contains":["vulnerability scan","▲ internal/settings/settings.go:273: using a deprecated option","◇ scan used the default advisory database","2026-12-18T17:42:53.1142200Z","t timestamps"],"forbid":[".github:273"],"occurrences":{"using a deprecated option":1}}

@@ -36,6 +36,7 @@ var remappable = map[string]string{
 	"copy_excerpt": "y",
 	"compare":      "o",
 	"time_jump":    "t",
+	"timestamps":   "t",
 	"search":       "/",
 	"compact":      "c",
 	"wrap":         "w",
@@ -59,8 +60,8 @@ var fixedKeys = map[Screen]string{
 	ScreenWelcome:    "",
 	ScreenRunsList:   "jkgGs/DoyA",
 	ScreenDetail:     "AadjknloyYJK", // A: the gate pane names it
-	ScreenFailure:    "jklt",         // l: "expand full log (l)"
-	ScreenWatch:      "t",            // toggle timestamps after the run finishes
+	ScreenFailure:    "jkl",          // l: "expand full log (l)"
+	ScreenWatch:      "",
 	ScreenWatchBoard: "jk",
 	ScreenLog:        "jkgGnNzZ][",
 	ScreenDiff:       "jk",
@@ -163,7 +164,11 @@ func (k Keymap) KeyFor(action string) string {
 func (k Keymap) bound(screen Screen) []Binding {
 	var out []Binding
 	seen := map[string]bool{}
-	for _, b := range footerByScreen[screen] {
+	bindings := footerByScreen[screen]
+	if screen == ScreenWatch {
+		bindings = slices.Concat(bindings, footerByScreen[ScreenWatchDone])
+	}
+	for _, b := range bindings {
 		if def, ok := remappable[b.Action]; ok && b.Key == def && !seen[b.Action] {
 			seen[b.Action] = true
 			out = append(out, b)

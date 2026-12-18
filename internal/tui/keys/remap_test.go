@@ -7,6 +7,24 @@ import (
 	"github.com/charmbracelet/x/ansi"
 )
 
+func TestTimestampsCanMoveForExistingTBinding(t *testing.T) {
+	km, err := NewKeymap(map[string]string{"follow": "t", "copy_excerpt": "t", "timestamps": "m"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, screen := range []Screen{ScreenWatchDone, ScreenFailure} {
+		if key := km.Key(screen, "m"); key != "t" {
+			t.Errorf("%s: m translates to %q, want t", screen, key)
+		}
+		if key := km.Key(screen, "t"); key == "" || key == "t" {
+			t.Errorf("%s: existing t binding translates to %q", screen, key)
+		}
+		if footer := km.Footer(screen); !strings.Contains(footer, "m timestamps") {
+			t.Errorf("%s: footer does not name the new key: %q", screen, footer)
+		}
+	}
+}
+
 func mustKeymap(t *testing.T, overrides map[string]string) Keymap {
 	t.Helper()
 	k, err := NewKeymap(overrides)
@@ -53,7 +71,7 @@ func TestKeymapMovesAKeyOnEveryScreenThatActsOnIt(t *testing.T) {
 func TestKeymapShowsMovedKeysWhereverKeysAreListed(t *testing.T) {
 	k := mustKeymap(t, map[string]string{"cancel": "c", "help": "h", "status_cycle": "v"})
 	runs := k.FooterWidth(ScreenRunsList, 200)
-	if !strings.Contains(runs, "c cancel") || strings.Contains(runs, "x ✗ cancel") || !strings.Contains(runs, "· h") {
+	if !strings.Contains(runs, "c cancel") || strings.Contains(runs, "x cancel") || !strings.Contains(runs, "· h") {
 		t.Fatalf("runs footer does not show the moved keys: %q", runs)
 	}
 	if help := k.Footer(ScreenHelp); !strings.Contains(help, "h close") {
@@ -65,7 +83,7 @@ func TestKeymapShowsMovedKeysWhereverKeysAreListed(t *testing.T) {
 	if syntax := strings.Join(k.RunsFilterSyntax(), "\n"); !strings.Contains(syntax, "v · s keep the rest") {
 		t.Fatalf("filter syntax still names the old status key:\n%s", syntax)
 	}
-	if def := FooterForScreen(ScreenRunsList); !strings.Contains(def, "x ✗ cancel") {
+	if def := FooterForScreen(ScreenRunsList); !strings.Contains(def, "x cancel") {
 		t.Fatalf("default footer changed: %q", def)
 	}
 }

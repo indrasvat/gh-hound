@@ -34,6 +34,11 @@ def verify_text(assertion_path, capture_path, cols, rows):
             print(f"  - {needle}", file=sys.stderr)
         raise SystemExit(1)
 
+    for needle, expected in assertion.get("occurrences", {}).items():
+        actual = capture.count(needle)
+        if actual != expected:
+            fail(f"{capture_path}: {needle!r} appears {actual} times, expected {expected}")
+
     forbidden = DEFAULT_FORBIDDEN + assertion.get("forbid", [])
     present = [needle for needle in forbidden if needle and needle in capture]
     if present:

@@ -3609,7 +3609,7 @@ func (a App) applyWatchRefresh(run model.Run, resolved watch.Model, err error) A
 }
 
 // setWatch publishes a terminal snapshot to the screens under the watch.
-// A run ID can be reused by a rerun; keep any newer attempt already known.
+// A rerun reuses the run ID. Keep any newer attempt already known.
 func (a App) setWatch(resolved watch.Model) App {
 	a.watch = resolved
 	run := resolved.State.Run
@@ -3632,9 +3632,6 @@ func (a App) setWatch(resolved watch.Model) App {
 	a.runs.Context.BranchRuns = update(a.runs.Context.BranchRuns)
 	a.runs.Context.RepoRuns = update(a.runs.Context.RepoRuns)
 	a.runs.Selected = indexOfRun(a.runs.FilteredRuns(), selected.ID)
-	if slices.Contains(a.routes, RouteWatchBoard) && slices.ContainsFunc(a.board.Runs, matches) {
-		a.board = a.board.WithRuns(update(a.board.Runs))
-	}
 	if matches(a.detail.Run) {
 		a.detail.Run = run
 		a.detail = a.detail.WithJobs(resolved.State.Jobs).WithPendingDeployments(nil)
@@ -4622,7 +4619,11 @@ func failureExcerptText(m failure.Model) string {
 	}
 	out := make([]string, 0, len(lines))
 	for _, line := range lines {
-		out = append(out, fmt.Sprintf("%03d %s", line.Number, strings.TrimSpace(line.Text)))
+		text := line.Text
+		if !m.ShowTimestamps {
+			text = logs.StripTimestamp(text)
+		}
+		out = append(out, fmt.Sprintf("%03d %s", line.Number, strings.TrimSpace(text)))
 	}
 	return strings.Join(out, "\n")
 }

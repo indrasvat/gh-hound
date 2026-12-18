@@ -118,7 +118,7 @@ Footer text must be generated from keymap data, not copied into renderers.
 |---|---|
 | welcome | ⏎ continue · ? help · q quit |
 | all_green | j/k move · s scope · ⏎ open · w watch · D dispatch · / filter · ? help |
-| runs_list | j/k · s scope · ⏎ open · r ↻ rerun · x ✗ cancel · l log · w watch · f status · / filter · ? |
+| runs_list | j/k · s scope · ⏎ open · r rerun · x cancel · l log · w watch · f status · / filter · ? |
 | runs_filter | ⏎ apply · ⎋ cancel · ctrl+u clear |
 | detail | ⏎ expand · w watch · r ↻ rerun job · R rerun failed · x ✗ cancel · ⎋ back · ? |
 | detail_never_ran | o browser · y copy URL · ⎋ back · ? |

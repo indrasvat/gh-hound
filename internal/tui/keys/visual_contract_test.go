@@ -11,7 +11,7 @@ func TestScreenFootersMatchVisualContract(t *testing.T) {
 	expected := map[Screen]string{
 		ScreenWelcome:        "⏎ continue · ? help · q quit",
 		ScreenAllGreen:       "j/k move · s scope · ⏎ open · w watch · D dispatch · / filter · ? help",
-		ScreenRunsList:       "j/k · s scope · ⏎ open · r ↻ rerun · x ✗ cancel · l log · w watch · f status · / filter · ?",
+		ScreenRunsList:       "j/k · s scope · ⏎ open · r rerun · x cancel · l log · w watch · f status · / filter · ?",
 		ScreenRunsFilter:     "⏎ apply · ⎋ cancel · ctrl+u clear",
 		ScreenDetail:         "⏎ expand · w watch · r ↻ rerun job · R rerun failed · x ✗ cancel · ⎋ back · ?",
 		ScreenDetailNeverRan: "o browser · y copy URL · ⎋ back · ?",

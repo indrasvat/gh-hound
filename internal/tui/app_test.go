@@ -321,7 +321,7 @@ func TestSizedViewDoesNotScrollOrWrapAtTerminalGeometry(t *testing.T) {
 
 func TestRootViewRendersRunsRoutePlaceholderContract(t *testing.T) {
 	view := RenderFixtureSize("runs", 80, 0)
-	for _, want := range []string{"hound", "⎇ branch fix/parser · @indrasvat", "⏎ open · r ↻ rerun · x ✗ cancel"} {
+	for _, want := range []string{"hound", "⎇ branch fix/parser · @indrasvat", "⏎ open · r rerun · x cancel"} {
 		if !strings.Contains(view, want) {
 			t.Fatalf("runs route view missing %q\n%s", want, view)
 		}

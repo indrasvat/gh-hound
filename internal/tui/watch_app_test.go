@@ -297,6 +297,11 @@ func TestFailureAndFinishedWatchToggleTimestamps(t *testing.T) {
 				if got := strings.Contains(view, tc.stamp); got != want {
 					t.Fatalf("timestamp shown=%v, want %v:\n%s", got, want, view)
 				}
+				if tc.route == RouteFailure {
+					if got := strings.Contains(failureExcerptText(app.failure), tc.stamp); got != want {
+						t.Fatalf("timestamp in copied excerpt=%v, want %v", got, want)
+					}
+				}
 				app, _ = app.Update(KeyMsg{Key: "t"})
 			}
 		})

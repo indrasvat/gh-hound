@@ -64,6 +64,7 @@ rerun_failed = "F"  # runs, detail, failure (default R)
 | `follow` · `debug` | `f` · `d` | watch |
 | `follow_worst` | `f` | hunt board |
 | `time_jump` · `search` · `compact` · `wrap` | `t` · `/` · `c` · `w` | full log |
+| `timestamps` | `t` | failure excerpt, finished watch |
 | `compare` | `o` | diff |
 | `dig_up` · `dig_up_key` | `d` · `D` | caches |
 | `copy_json` | `y` | queue |
@@ -71,7 +72,7 @@ rerun_failed = "F"  # runs, detail, failure (default R)
 
 A key is one printable character. Navigation keys and keys that in-screen hints name (`j/k`, `g/G`, `s`, `/` on runs, `:`, `A` for approve on runs and detail, Enter, Esc, Tab) stay fixed. One key may serve two actions that never share a screen (`rerun = "e"` and `rerun_job = "e"`). A key that would mean two things on one screen, an unknown action, or a key that is not one printable character stops the launch with an error naming the file, the screen and both actions.
 
-The failure excerpt and finished watch hide runner timestamps by default. Press `t` to toggle them in either view. The full log uses `t` for time jump.
+The failure excerpt and finished watch hide runner timestamps by default. Press `t` to toggle them in either view. If your configuration already binds `t` in failure or watch, set `timestamps = "m"` or choose another free key. The full log uses `t` for time jump.
 
 ## Environment Variables
 
