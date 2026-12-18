@@ -8,12 +8,48 @@ import (
 	"time"
 
 	"github.com/charmbracelet/x/ansi"
+	"github.com/indrasvat/gh-hound/internal/adapter/fake"
 	"github.com/indrasvat/gh-hound/internal/logs"
 	"github.com/indrasvat/gh-hound/internal/model"
 	"github.com/indrasvat/gh-hound/internal/theme"
 	"github.com/indrasvat/gh-hound/internal/tui/icons"
 	"github.com/indrasvat/gh-hound/internal/usecase"
 )
+
+func TestFailureOpensOnTheFirstLineOfTheJSONExcerpt(t *testing.T) {
+	const repo = "indrasvat/gh-hound"
+	github := fake.New(fake.ScenarioFailing)
+	run := model.Run{ID: 30433642, Status: model.StatusCompleted, Conclusion: model.ConclusionFailure}
+	triage, err := (usecase.TriageService{GitHub: github}).LoadRunTriage(t.Context(), repo, run, 0)
+	if err != nil || len(triage.Failures) == 0 {
+		t.Fatalf("triage = %+v, error = %v", triage, err)
+	}
+	failed := triage.Failures[0]
+	report, err := (usecase.FailureService{GitHub: github}).LoadFailure(t.Context(), repo, failed.Job)
+	if err != nil {
+		t.Fatal(err)
+	}
+	m := NewModel(repo, run.ID, report)
+	want, _, _ := strings.Cut(failed.LogExcerpt, "\n")
+	if len(m.Excerpt) == 0 || strings.TrimSpace(logs.StripTimestamp(m.Excerpt[0].Text)) != want {
+		t.Fatalf("TUI opened at %+v, want JSON excerpt's first line %q", m.Excerpt, want)
+	}
+}
+
+func TestScrollingSkipsLinesOmittedFromTheFailureWindow(t *testing.T) {
+	report := report()
+	report.Log = logs.Parse("checks stopped\n\n\nmake: *** Error 1\n" +
+		"##[error]Process completed with exit code 2.")
+	m := NewModel("indrasvat/gh-hound", 571, report)
+	m.Height = m.chrome() + 1
+	next := m.Update(KeyMsg{Key: "j"})
+	if next.Offset != 5 || len(next.Excerpt) != 1 || next.Excerpt[0].Number != 5 {
+		t.Fatalf("one scroll should reach line 5, got offset %d and %+v", next.Offset, next.Excerpt)
+	}
+	if got := next.Update(KeyMsg{Key: "k"}).Offset; got != 1 {
+		t.Fatalf("scrolling back reached line %d, want 1", got)
+	}
+}
 
 // Bone recolours the failure view, the hit tint and the error-window band
 // included, and leaves no Bramble colour behind; switching Theme back
@@ -62,8 +98,8 @@ func isBrambleOnly(sgr string) bool {
 
 func TestModelActionsRouteWithSameLogOffset(t *testing.T) {
 	m := NewModel("indrasvat/gh-hound", 571, report())
-	if m.Offset != 4 {
-		t.Fatalf("offset = %d, want anchor line 4", m.Offset)
+	if m.Offset != 2 {
+		t.Fatalf("offset = %d, want excerpt start line 2", m.Offset)
 	}
 
 	for _, tt := range []struct {
@@ -77,7 +113,7 @@ func TestModelActionsRouteWithSameLogOffset(t *testing.T) {
 		{"R", IntentRerunFailed},
 	} {
 		got := m.Update(KeyMsg{Key: tt.key})
-		if got.Intent.Kind != tt.kind || got.Intent.Offset != 4 || got.Intent.JobID != 100 {
+		if got.Intent.Kind != tt.kind || got.Intent.Offset != 2 || got.Intent.JobID != 100 {
 			t.Fatalf("%s intent = %#v", tt.key, got.Intent)
 		}
 	}
@@ -228,7 +264,7 @@ func TestErrorWindowCountsOnlyTheRowsThatFit(t *testing.T) {
 	m := NewModel("indrasvat/gh-hound", 571, report())
 	view := ViewSize(m, 80, 8)
 	lines := strings.Split(ansi.Strip(view), "\n")
-	if len(lines) > 8 || !strings.Contains(view, "error window · 3 of 8 lines") || !strings.HasPrefix(lines[len(lines)-1], "006 ") {
+	if len(lines) > 8 || !strings.Contains(view, "error window · 3 of 8 lines") || !strings.HasPrefix(lines[len(lines)-1], "004 ") {
 		t.Fatalf("8 rows hold the header, 2 annotations and 3 excerpt lines:\n%s", ansi.Strip(view))
 	}
 	if full := ansi.Strip(ViewSize(m, 80, 0)); !strings.Contains(full, "error window · 5 of 8 lines") {

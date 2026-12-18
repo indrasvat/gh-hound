@@ -1,6 +1,8 @@
 package failure
 
 import (
+	"sort"
+
 	"github.com/indrasvat/gh-hound/internal/logs"
 	"github.com/indrasvat/gh-hound/internal/model"
 	"github.com/indrasvat/gh-hound/internal/theme"
@@ -63,7 +65,7 @@ type Model struct {
 }
 
 func NewModel(repo string, runID int64, report usecase.FailureReport) Model {
-	offset := openingOffset(report)
+	offset := report.Log.Failure.StartLine
 	excerpt := excerptFrom(report.Log.Failure.Lines, offset, 5)
 	return Model{
 		Repo:       repo,
@@ -73,14 +75,6 @@ func NewModel(repo string, runID int64, report usecase.FailureReport) Model {
 		Excerpt:    excerpt,
 		TotalLines: len(report.Log.Lines),
 	}
-}
-
-// openingOffset puts one line of context above the failure's anchor.
-func openingOffset(report usecase.FailureReport) int {
-	if anchor := report.Log.Failure.AnchorLine; anchor > 1 {
-		return anchor - 1
-	}
-	return report.Log.Failure.AnchorLine
 }
 
 // WithFlake attaches the scent panel once the async verdict lands.
@@ -141,13 +135,12 @@ func (m Model) move(delta int) Model {
 	return m.scrollExcerpt(delta)
 }
 
-// fit keeps the excerpt, focus and selection on what m.Height draws; a
-// refill never climbs above where the view opened.
+// fit keeps the excerpt, focus and selection on what m.Height draws.
 func (m Model) fit() Model {
 	if lines := m.Report.Log.Failure.Lines; m.Height > 0 && len(lines) > 0 {
 		if rows := min(m.Height-m.chrome(), 5); rows > 0 {
-			full := max(lines[len(lines)-1].Number-rows+1, lines[0].Number)
-			m.Offset = min(m.Offset, max(full, openingOffset(m.Report)))
+			full := lines[max(0, len(lines)-rows)].Number
+			m.Offset = min(m.Offset, full)
 			m.Excerpt = excerptFrom(lines, m.Offset, 5)
 		}
 	}
@@ -170,10 +163,8 @@ func (m Model) scrollExcerpt(delta int) Model {
 	if window == 0 {
 		return m
 	}
-	first := lines[0].Number
-	last := lines[len(lines)-1].Number
-	maxOffset := max(last-window+1, first)
-	next := min(max(m.Offset+delta, first), maxOffset)
+	index := sort.Search(len(lines), func(i int) bool { return lines[i].Number >= m.Offset })
+	next := lines[min(max(index+delta, 0), max(0, len(lines)-window))].Number
 	if next == m.Offset {
 		return m
 	}

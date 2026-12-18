@@ -53,7 +53,8 @@ func TestExcerptKeepsFailureWindowWhenRetriesRepeatInsideIt(t *testing.T) {
 	}
 	b.WriteString("##[error]Process completed with exit code 1.\n")
 	got, _ := excerpt(context.Background(), logs.Parse(b.String()))
-	if !strings.Contains(got, "##[error]Process completed with exit code 1.") || !strings.Contains(got, "⋯ ") {
+	if !strings.HasPrefix(got, "attempt 47: connect: connection refused\n") ||
+		!strings.Contains(got, "##[error]Process completed with exit code 1.") || !strings.Contains(got, "⋯ ") {
 		t.Fatalf("excerpt:\n%s", got)
 	}
 }
