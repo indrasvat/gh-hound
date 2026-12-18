@@ -13,6 +13,7 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/indrasvat/gh-hound/internal/model"
@@ -229,33 +230,28 @@ func TestTraceHTTPLogsRequestMetadataWithoutSecrets(t *testing.T) {
 }
 
 func TestQueueSerializesRequests(t *testing.T) {
-	queue := NewQueue()
-	start := make(chan struct{})
-	done := make(chan struct{}, 2)
-	var concurrent atomic.Int64
-	var maxConcurrent atomic.Int64
+	synctest.Test(t, func(t *testing.T) {
+		queue := NewQueue()
+		release := make(chan struct{})
+		entered := make(chan struct{}, 2)
 
-	for range 2 {
-		go func() {
-			_ = queue.Do(context.Background(), func(context.Context) error {
-				current := concurrent.Add(1)
-				if current > maxConcurrent.Load() {
-					maxConcurrent.Store(current)
-				}
-				<-start
-				concurrent.Add(-1)
-				done <- struct{}{}
-				return nil
-			})
-		}()
-	}
-	time.Sleep(20 * time.Millisecond)
-	close(start)
-	<-done
-	<-done
-	if maxConcurrent.Load() != 1 {
-		t.Fatalf("max concurrent queue calls = %d, want 1", maxConcurrent.Load())
-	}
+		for range 2 {
+			go func() {
+				_ = queue.Do(context.Background(), func(context.Context) error {
+					entered <- struct{}{}
+					<-release
+					return nil
+				})
+			}()
+		}
+		synctest.Wait()
+		beforeRelease := len(entered)
+		close(release)
+		synctest.Wait()
+		if beforeRelease != 1 || len(entered) != 2 {
+			t.Fatalf("callbacks entered before/after release = %d/%d, want 1/2", beforeRelease, len(entered))
+		}
+	})
 }
 
 func TestPollerAdaptsToRunState(t *testing.T) {

@@ -6,6 +6,7 @@ import (
 	"maps"
 	"strings"
 	"testing"
+	"testing/synctest"
 
 	"github.com/indrasvat/gh-hound/internal/config"
 	"github.com/indrasvat/gh-hound/internal/model"
@@ -56,23 +57,25 @@ func TestPaletteAllBranchesLoadsMissingRepoCache(t *testing.T) {
 
 // Review finding: poll re-anchors the cursor with an index into the unfiltered rows.
 func TestPollKeepsCursorOnSameRunUnderTextFilter(t *testing.T) {
-	rows := []model.Run{
-		{ID: 1, RunNumber: 1, Name: "CI", DisplayTitle: "beta", HeadBranch: "trunk", Status: model.StatusCompleted, Conclusion: model.ConclusionSuccess, Actor: "x"},
-		{ID: 2, RunNumber: 2, Name: "CI", DisplayTitle: "alpha one", HeadBranch: "trunk", Status: model.StatusCompleted, Conclusion: model.ConclusionSuccess, Actor: "x"},
-		{ID: 3, RunNumber: 3, Name: "CI", DisplayTitle: "alpha two", HeadBranch: "trunk", Status: model.StatusCompleted, Conclusion: model.ConclusionSuccess, Actor: "x"},
-		{ID: 4, RunNumber: 4, Name: "CI", DisplayTitle: "alpha three", HeadBranch: "trunk", Status: model.StatusCompleted, Conclusion: model.ConclusionSuccess, Actor: "x"},
-	}
-	server := &actorRuns{rows: rows}
-	app := newActorApp(server, nil)
-	app = settleApp(t, typeQuery(t, app, "alpha"))
-	app = typeKeys(t, app, "j")
-	sel, _ := app.runs.SelectedRun()
-	app, _ = pollCycle(t, app)
-	after, _ := app.runs.SelectedRun()
-	t.Logf("selected before poll=%d after poll=%d", sel.ID, after.ID)
-	if sel.ID != after.ID {
-		t.Errorf("poll moved the cursor from #%d to #%d", sel.ID, after.ID)
-	}
+	synctest.Test(t, func(t *testing.T) {
+		rows := []model.Run{
+			{ID: 1, RunNumber: 1, Name: "CI", DisplayTitle: "beta", HeadBranch: "trunk", Status: model.StatusCompleted, Conclusion: model.ConclusionSuccess, Actor: "x"},
+			{ID: 2, RunNumber: 2, Name: "CI", DisplayTitle: "alpha one", HeadBranch: "trunk", Status: model.StatusCompleted, Conclusion: model.ConclusionSuccess, Actor: "x"},
+			{ID: 3, RunNumber: 3, Name: "CI", DisplayTitle: "alpha two", HeadBranch: "trunk", Status: model.StatusCompleted, Conclusion: model.ConclusionSuccess, Actor: "x"},
+			{ID: 4, RunNumber: 4, Name: "CI", DisplayTitle: "alpha three", HeadBranch: "trunk", Status: model.StatusCompleted, Conclusion: model.ConclusionSuccess, Actor: "x"},
+		}
+		server := &actorRuns{rows: rows}
+		app := newActorApp(server, nil)
+		app = settleApp(t, typeQuery(t, app, "alpha"))
+		app = typeKeys(t, app, "j")
+		sel, _ := app.runs.SelectedRun()
+		app, _ = pollCycle(t, app)
+		after, _ := app.runs.SelectedRun()
+		t.Logf("selected before poll=%d after poll=%d", sel.ID, after.ID)
+		if sel.ID != after.ID {
+			t.Errorf("poll moved the cursor from #%d to #%d", sel.ID, after.ID)
+		}
+	})
 }
 
 // Review finding: palette My runs while a log load is in flight.
@@ -149,22 +152,24 @@ func TestLeftScopeErrorNeverBlanksCurrentScope(t *testing.T) {
 
 // Review finding: a poll that heals a failed reload replaces rows but keeps the old query's page cursor.
 func TestHealingPollRestartsPaging(t *testing.T) {
-	server := &actorRuns{rows: actorRows()}
-	app := newActorApp(server, nil)
-	app.runs.Context.Page = 3 // as if G had been pressed twice under the old query
-	server.mu.Lock()
-	server.err = errors.New("blip")
-	server.mu.Unlock()
-	app = settleApp(t, typeQuery(t, app, "actor:bob"))
-	t.Logf("after failed reload: queryErr=%q page=%d", app.runs.QueryError, app.runs.Context.Page)
-	server.mu.Lock()
-	server.err = nil
-	server.mu.Unlock()
-	app, _ = pollCycle(t, app)
-	t.Logf("after healing poll: queryErr=%q current=%v page=%d rows=%d", app.runs.QueryError, app.runs.DataCurrent(), app.runs.Context.Page, len(app.runs.FilteredRuns()))
-	if app.runs.Context.Page != 1 {
-		t.Errorf("healed rows are page 1 of actor:bob but Page=%d; next G fetches page %d", app.runs.Context.Page, app.runs.Context.Page+1)
-	}
+	synctest.Test(t, func(t *testing.T) {
+		server := &actorRuns{rows: actorRows()}
+		app := newActorApp(server, nil)
+		app.runs.Context.Page = 3 // as if G had been pressed twice under the old query
+		server.mu.Lock()
+		server.err = errors.New("blip")
+		server.mu.Unlock()
+		app = settleApp(t, typeQuery(t, app, "actor:bob"))
+		t.Logf("after failed reload: queryErr=%q page=%d", app.runs.QueryError, app.runs.Context.Page)
+		server.mu.Lock()
+		server.err = nil
+		server.mu.Unlock()
+		app, _ = pollCycle(t, app)
+		t.Logf("after healing poll: queryErr=%q current=%v page=%d rows=%d", app.runs.QueryError, app.runs.DataCurrent(), app.runs.Context.Page, len(app.runs.FilteredRuns()))
+		if app.runs.Context.Page != 1 {
+			t.Errorf("healed rows are page 1 of actor:bob but Page=%d; next G fetches page %d", app.runs.Context.Page, app.runs.Context.Page+1)
+		}
+	})
 }
 
 // Live QA finding: paging was one value shared by both scopes, so a
@@ -281,26 +286,28 @@ func TestLaunchFilteredScopeKeepsPagingOnToggle(t *testing.T) {
 // Final QA D2: a page-1 poll re-latched "more pages" after the last
 // page had loaded, so "G load more" came back and did nothing.
 func TestPollNeverRelatchesMorePagesAfterTheLastPage(t *testing.T) {
-	rows := []model.Run{}
-	for i := range 40 {
-		rows = append(rows, actorRun(int64(900-i), "alice", "trunk", model.ConclusionSuccess))
-	}
-	app := newActorApp(&actorRuns{rows: rows}, nil)
-	app.runsResolver = func(_ context.Context, filter usecase.RunFilter) ([]model.Run, error) {
-		if filter.Page > 1 {
-			return rows[30:], nil
+	synctest.Test(t, func(t *testing.T) {
+		rows := []model.Run{}
+		for i := range 40 {
+			rows = append(rows, actorRun(int64(900-i), "alice", "trunk", model.ConclusionSuccess))
 		}
-		return rows[:30], nil
-	}
-	app = settleApp(t, typeQuery(t, app, "actor:alice"))
-	app = settleApp(t, typeKeys(t, app, "G"))
-	if app.runs.Context.HasMore {
-		t.Fatal("a short last page ends paging")
-	}
-	app, _ = pollCycle(t, app)
-	if app.runs.Context.HasMore || strings.Contains(view(app), "G load more") {
-		t.Fatalf("a page-1 poll re-latched more pages:\n%s", view(app))
-	}
+		app := newActorApp(&actorRuns{rows: rows}, nil)
+		app.runsResolver = func(_ context.Context, filter usecase.RunFilter) ([]model.Run, error) {
+			if filter.Page > 1 {
+				return rows[30:], nil
+			}
+			return rows[:30], nil
+		}
+		app = settleApp(t, typeQuery(t, app, "actor:alice"))
+		app = settleApp(t, typeKeys(t, app, "G"))
+		if app.runs.Context.HasMore {
+			t.Fatal("a short last page ends paging")
+		}
+		app, _ = pollCycle(t, app)
+		if app.runs.Context.HasMore || strings.Contains(view(app), "G load more") {
+			t.Fatalf("a page-1 poll re-latched more pages:\n%s", view(app))
+		}
+	})
 }
 
 // Final QA D5: the footer promises ⎋ dismiss while a toast shows.

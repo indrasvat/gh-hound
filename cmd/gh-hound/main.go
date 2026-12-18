@@ -92,6 +92,8 @@ type commandRuntime struct {
 	Repo      usecase.RepositoryContextProvider
 	OpenURL   func(string) error
 	CopyText  func(string) error
+
+	startupInputProcessed func(keyEvent) // observes input queued during launch in tests
 }
 
 type cliOptions struct {
@@ -1352,6 +1354,9 @@ func runTUI(ctx context.Context, runtime commandRuntime, info buildInfo, options
 						}
 					}
 				}
+			}
+			if runtime.startupInputProcessed != nil {
+				runtime.startupInputProcessed(event)
 			}
 		case <-ticker.C:
 			// Only a terminal animates; elsewhere each frame is printed.

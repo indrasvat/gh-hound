@@ -4,6 +4,7 @@ import (
 	"context"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"strings"
@@ -93,152 +94,147 @@ func TestTickPollIsOneAtATime(t *testing.T) {
 // screen if the user navigates away before it lands — the result is
 // dropped and the slot freed.
 func TestTickPollResultDroppedAfterRouteChange(t *testing.T) {
-	release := make(chan struct{})
-	app := runsPollApp(t, func(context.Context, usecase.RunFilter) ([]model.Run, error) {
-		<-release
-		return []model.Run{{
-			ID: 7777, Name: "CI", RunNumber: 99,
-			Status: model.StatusCompleted, Conclusion: model.ConclusionSuccess, HeadBranch: "main",
-		}}, nil
-	})
-	app, _ = app.Refresh()
-	// Navigate away while the poll is in flight.
-	app.routes = append(app.routes, RouteDetail)
-	close(release)
-	deadline := time.Now().Add(2 * time.Second)
-	for !app.tickPoll.ready() {
-		if time.Now().After(deadline) {
+	synctest.Test(t, func(t *testing.T) {
+		release, unblock := newTestGate(t)
+		app := runsPollApp(t, func(context.Context, usecase.RunFilter) ([]model.Run, error) {
+			<-release
+			return []model.Run{{
+				ID: 7777, Name: "CI", RunNumber: 99,
+				Status: model.StatusCompleted, Conclusion: model.ConclusionSuccess, HeadBranch: "main",
+			}}, nil
+		})
+		app, _ = app.Refresh()
+		// Navigate away while the poll is in flight.
+		app.routes = append(app.routes, RouteDetail)
+		unblock()
+		synctest.Wait()
+		if !app.tickPoll.ready() {
 			t.Fatal("poll never completed")
 		}
-		time.Sleep(time.Millisecond)
-	}
-	app, changed := app.drainTickPoll()
-	if changed {
-		t.Fatal("a runs poll must not apply after the route changed")
-	}
-	if app.tickPoll != nil {
-		t.Fatal("a dropped poll must free the slot")
-	}
-	for _, run := range app.runs.Context.Runs {
-		if run.ID == 7777 {
-			t.Fatal("the dropped poll leaked its data into the runs list")
+		app, changed := app.drainTickPoll()
+		if changed {
+			t.Fatal("a runs poll must not apply after the route changed")
 		}
-	}
+		if app.tickPoll != nil {
+			t.Fatal("a dropped poll must free the slot")
+		}
+		for _, run := range app.runs.Context.Runs {
+			if run.ID == 7777 {
+				t.Fatal("the dropped poll leaked its data into the runs list")
+			}
+		}
+	})
 }
 
 // A completed poll applies on the keypress path too, so an active user
 // acts on the freshest list the background fetch produced.
 func TestKeypressDrainsCompletedTickPoll(t *testing.T) {
-	app := runsPollApp(t, func(context.Context, usecase.RunFilter) ([]model.Run, error) {
-		return []model.Run{
-			{ID: 9001, Name: "CI", RunNumber: 44, Status: model.StatusCompleted, Conclusion: model.ConclusionSuccess, HeadBranch: "main"},
-			{ID: 9002, Name: "CI", RunNumber: 45, Status: model.StatusInProgress, Conclusion: model.ConclusionNone, HeadBranch: "main"},
-		}, nil
-	})
-	app, _ = app.Refresh()
-	deadline := time.Now().Add(2 * time.Second)
-	for !app.tickPoll.ready() {
-		if time.Now().After(deadline) {
+	synctest.Test(t, func(t *testing.T) {
+		app := runsPollApp(t, func(context.Context, usecase.RunFilter) ([]model.Run, error) {
+			return []model.Run{
+				{ID: 9001, Name: "CI", RunNumber: 44, Status: model.StatusCompleted, Conclusion: model.ConclusionSuccess, HeadBranch: "main"},
+				{ID: 9002, Name: "CI", RunNumber: 45, Status: model.StatusInProgress, Conclusion: model.ConclusionNone, HeadBranch: "main"},
+			}, nil
+		})
+		app, _ = app.Refresh()
+		synctest.Wait()
+		if !app.tickPoll.ready() {
 			t.Fatal("poll never completed")
 		}
-		time.Sleep(time.Millisecond)
-	}
-	app, _ = app.Update(KeyMsg{Key: "j"})
-	if app.tickPoll != nil {
-		t.Fatal("the keypress did not drain the completed poll")
-	}
-	view := ansi.Strip(app.ViewSize(120, 20))
-	if !strings.Contains(view, "#45") {
-		t.Fatalf("the freshly polled run never reached the view:\n%s", view)
-	}
+		app, _ = app.Update(KeyMsg{Key: "j"})
+		if app.tickPoll != nil {
+			t.Fatal("the keypress did not drain the completed poll")
+		}
+		view := ansi.Strip(app.ViewSize(120, 20))
+		if !strings.Contains(view, "#45") {
+			t.Fatalf("the freshly polled run never reached the view:\n%s", view)
+		}
+	})
 }
 
 // codex r1 #1: a runs poll started under one scope must not fold its
 // result into the list after the user toggles scope mid-flight.
 func TestStaleRunsPollDroppedAfterScopeChange(t *testing.T) {
-	release := make(chan struct{})
-	app := runsPollApp(t, func(context.Context, usecase.RunFilter) ([]model.Run, error) {
-		<-release
-		return []model.Run{{
-			ID: 5555, Name: "CI", RunNumber: 55,
-			Status: model.StatusCompleted, Conclusion: model.ConclusionSuccess, HeadBranch: "feature",
-		}}, nil
-	})
-	app = app.startRunsPoll() // branch-scope poll in flight
-	app.runs.Context.Scope = usecase.LaunchScopeRepo
-	close(release)
-	deadline := time.Now().Add(2 * time.Second)
-	for !app.tickPoll.ready() {
-		if time.Now().After(deadline) {
+	synctest.Test(t, func(t *testing.T) {
+		release, unblock := newTestGate(t)
+		app := runsPollApp(t, func(context.Context, usecase.RunFilter) ([]model.Run, error) {
+			<-release
+			return []model.Run{{
+				ID: 5555, Name: "CI", RunNumber: 55,
+				Status: model.StatusCompleted, Conclusion: model.ConclusionSuccess, HeadBranch: "feature",
+			}}, nil
+		})
+		app = app.startRunsPoll() // branch-scope poll in flight
+		app.runs.Context.Scope = usecase.LaunchScopeRepo
+		unblock()
+		synctest.Wait()
+		if !app.tickPoll.ready() {
 			t.Fatal("poll never completed")
 		}
-		time.Sleep(time.Millisecond)
-	}
-	app, changed := app.drainTickPoll()
-	if changed {
-		t.Fatal("a branch-scope poll must not apply after the scope toggled to repo")
-	}
-	for _, run := range app.runs.Context.Runs {
-		if run.ID == 5555 {
-			t.Fatal("the stale-scope poll leaked its run into the list")
+		app, changed := app.drainTickPoll()
+		if changed {
+			t.Fatal("a branch-scope poll must not apply after the scope toggled to repo")
 		}
-	}
+		for _, run := range app.runs.Context.Runs {
+			if run.ID == 5555 {
+				t.Fatal("the stale-scope poll leaked its run into the list")
+			}
+		}
+	})
 }
 
 // codex r1 #1 (filter variant): a runs poll started under one filter
 // must not apply after the filter changes.
 func TestStaleRunsPollDroppedAfterFilterChange(t *testing.T) {
-	release := make(chan struct{})
-	app := runsPollApp(t, func(context.Context, usecase.RunFilter) ([]model.Run, error) {
-		<-release
-		return []model.Run{{ID: 4444, Name: "CI", RunNumber: 44, Status: model.StatusCompleted, Conclusion: model.ConclusionSuccess, HeadBranch: "main"}}, nil
-	})
-	app = app.startRunsPoll()
-	app.runs.Filter = "failure"
-	close(release)
-	deadline := time.Now().Add(2 * time.Second)
-	for !app.tickPoll.ready() {
-		if time.Now().After(deadline) {
+	synctest.Test(t, func(t *testing.T) {
+		release, unblock := newTestGate(t)
+		app := runsPollApp(t, func(context.Context, usecase.RunFilter) ([]model.Run, error) {
+			<-release
+			return []model.Run{{ID: 4444, Name: "CI", RunNumber: 44, Status: model.StatusCompleted, Conclusion: model.ConclusionSuccess, HeadBranch: "main"}}, nil
+		})
+		app = app.startRunsPoll()
+		app.runs.Filter = "failure"
+		unblock()
+		synctest.Wait()
+		if !app.tickPoll.ready() {
 			t.Fatal("poll never completed")
 		}
-		time.Sleep(time.Millisecond)
-	}
-	if _, changed := app.drainTickPoll(); changed {
-		t.Fatal("a poll started before a filter change must not apply after it")
-	}
+		if _, changed := app.drainTickPoll(); changed {
+			t.Fatal("a poll started before a filter change must not apply after it")
+		}
+	})
 }
 
 // codex r1 #2: a hunt-board poll started for one board must not fold
 // into a different board the user switched to mid-flight.
 func TestStalePackPollDroppedAfterBoardSwitch(t *testing.T) {
-	release := make(chan struct{})
-	var calls atomic.Int32
-	app := packTestApp(t, Options{
-		PackResolver: func(_ context.Context, state usecase.PackState) (usecase.PackState, error) {
-			if calls.Add(1) > 1 {
-				<-release // the poll hangs; the foreground open does not
-			}
-			state.Runs = packTestRuns()
-			return state, nil
-		},
-	})
-	app, _ = app.Update(KeyMsg{Key: "w"}) // opens the board (foreground load)
-	app = settleApp(t, app)
-	app = app.startPackPoll() // board-A poll in flight
-	// User switches to a different board (different head SHA + event).
-	app.board.HeadSHA = "deadbeef"
-	app.board.Event = "schedule"
-	close(release)
-	deadline := time.Now().Add(2 * time.Second)
-	for !app.tickPoll.ready() {
-		if time.Now().After(deadline) {
+	synctest.Test(t, func(t *testing.T) {
+		release, unblock := newTestGate(t)
+		var calls atomic.Int32
+		app := packTestApp(t, Options{
+			PackResolver: func(_ context.Context, state usecase.PackState) (usecase.PackState, error) {
+				if calls.Add(1) > 1 {
+					<-release // the poll hangs; the foreground open does not
+				}
+				state.Runs = packTestRuns()
+				return state, nil
+			},
+		})
+		app, _ = app.Update(KeyMsg{Key: "w"}) // opens the board (foreground load)
+		app = settleApp(t, app)
+		app = app.startPackPoll() // board-A poll in flight
+		// User switches to a different board (different head SHA + event).
+		app.board.HeadSHA = "deadbeef"
+		app.board.Event = "schedule"
+		unblock()
+		synctest.Wait()
+		if !app.tickPoll.ready() {
 			t.Fatal("poll never completed")
 		}
-		time.Sleep(time.Millisecond)
-	}
-	if _, changed := app.drainTickPoll(); changed {
-		t.Fatal("a board-A poll must not apply after switching to board B")
-	}
+		if _, changed := app.drainTickPoll(); changed {
+			t.Fatal("a board-A poll must not apply after switching to board B")
+		}
+	})
 }
 
 // codex r1 #3: a stuck poll for one surface must not wedge polling for
@@ -362,30 +358,29 @@ func TestPollIntervalSleepsOnlyUntilDueAfterPreDueDrain(t *testing.T) {
 // next tick (nothing left to drain) reports no change — leaving the
 // fresh data invisible until the following poll.
 func TestUnhandledKeyDrainingPollStillRepaints(t *testing.T) {
-	app := runsPollApp(t, func(context.Context, usecase.RunFilter) ([]model.Run, error) {
-		return []model.Run{
-			{ID: 9001, Name: "CI", RunNumber: 44, Status: model.StatusCompleted, Conclusion: model.ConclusionSuccess, HeadBranch: "main"},
-			{ID: 9002, Name: "CI", RunNumber: 45, Status: model.StatusInProgress, Conclusion: model.ConclusionNone, HeadBranch: "main"},
-		}, nil
-	})
-	app, _ = app.Refresh() // start poll
-	deadline := time.Now().Add(2 * time.Second)
-	for !app.tickPoll.ready() {
-		if time.Now().After(deadline) {
+	synctest.Test(t, func(t *testing.T) {
+		app := runsPollApp(t, func(context.Context, usecase.RunFilter) ([]model.Run, error) {
+			return []model.Run{
+				{ID: 9001, Name: "CI", RunNumber: 44, Status: model.StatusCompleted, Conclusion: model.ConclusionSuccess, HeadBranch: "main"},
+				{ID: 9002, Name: "CI", RunNumber: 45, Status: model.StatusInProgress, Conclusion: model.ConclusionNone, HeadBranch: "main"},
+			}, nil
+		})
+		app, _ = app.Refresh() // start poll
+		synctest.Wait()
+		if !app.tickPoll.ready() {
 			t.Fatal("poll never completed")
 		}
-		time.Sleep(time.Millisecond)
-	}
-	// "5" is not bound on the runs screen — the key is ignored, but the
-	// drain applied, so Update must report handled to force a repaint.
-	app, handled := app.Update(KeyMsg{Key: "5"})
-	if !handled {
-		t.Fatal("draining a poll on an unhandled key must report handled (repaint)")
-	}
-	if app.tickPoll != nil {
-		t.Fatal("the poll should have drained on the keypress")
-	}
-	if !strings.Contains(ansi.Strip(app.ViewSize(120, 20)), "#45") {
-		t.Fatal("the drained poll's data never reached the view")
-	}
+		// "5" is not bound on the runs screen — the key is ignored, but the
+		// drain applied, so Update must report handled to force a repaint.
+		app, handled := app.Update(KeyMsg{Key: "5"})
+		if !handled {
+			t.Fatal("draining a poll on an unhandled key must report handled (repaint)")
+		}
+		if app.tickPoll != nil {
+			t.Fatal("the poll should have drained on the keypress")
+		}
+		if !strings.Contains(ansi.Strip(app.ViewSize(120, 20)), "#45") {
+			t.Fatal("the drained poll's data never reached the view")
+		}
+	})
 }

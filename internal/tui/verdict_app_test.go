@@ -5,6 +5,7 @@ import (
 	"errors"
 	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/charmbracelet/x/ansi"
@@ -68,32 +69,34 @@ func approveRecorder(calls *[]ActionRequest) func(ActionRequest) (usecase.Action
 // A on a held fork run checks access, asks (default No), and approves
 // every run held on that commit from that fork, off the key path.
 func TestApproveHeldForkRunsBehindAConfirm(t *testing.T) {
-	var calls []ActionRequest
-	sameSHAOtherFork := heldRun(9410, "Docs")
-	sameSHAOtherFork.HeadRepository, sameSHAOtherFork.Actor = "someone-else/forge", "someone-else"
-	app := verdictApp(verdictAppOptions{runs: []model.Run{heldRun(9412, "Unit tests"), heldRun(9411, "Lint"), sameSHAOtherFork}, handler: approveRecorder(&calls), canPush: true})
+	synctest.Test(t, func(t *testing.T) {
+		var calls []ActionRequest
+		sameSHAOtherFork := heldRun(9410, "Docs")
+		sameSHAOtherFork.HeadRepository, sameSHAOtherFork.Actor = "someone-else/forge", "someone-else"
+		app := verdictApp(verdictAppOptions{runs: []model.Run{heldRun(9412, "Unit tests"), heldRun(9411, "Lint"), sameSHAOtherFork}, handler: approveRecorder(&calls), canPush: true})
 
-	app = press(t, app, "A")
-	if app.TopOverlay() != OverlayConfirm || !strings.Contains(screenText(app), "approve 2 runs from @new-dev's fork? their code will run") {
-		t.Fatalf("A did not ask about the 2 runs of one fork: overlay=%s\n%s", app.TopOverlay(), screenText(app))
-	}
-	app = press(t, app, "enter")
-	if app.TopOverlay() != OverlayNone || len(calls) != 0 {
-		t.Fatalf("enter approved: overlay=%s calls=%d", app.TopOverlay(), len(calls))
-	}
+		app = press(t, app, "A")
+		if app.TopOverlay() != OverlayConfirm || !strings.Contains(screenText(app), "approve 2 runs from @new-dev's fork? their code will run") {
+			t.Fatalf("A did not ask about the 2 runs of one fork: overlay=%s\n%s", app.TopOverlay(), screenText(app))
+		}
+		app = press(t, app, "enter")
+		if app.TopOverlay() != OverlayNone || len(calls) != 0 {
+			t.Fatalf("enter approved: overlay=%s calls=%d", app.TopOverlay(), len(calls))
+		}
 
-	app = press(t, app, "A")
-	app, _ = app.Update(KeyMsg{Key: "y"})
-	if app.approving == nil || app.TopOverlay() != OverlayNone {
-		t.Fatalf("y did not start the approval off the key path")
-	}
-	app = settleApproval(t, app)
-	if len(calls) != 1 || len(calls[0].Held) != 2 || calls[0].Held[1].ID != 9411 {
-		t.Fatalf("approve call = %+v, want one approve of #9412 and #9411", calls)
-	}
-	if v := screenText(app); app.TopOverlay() != OverlayNone || !strings.Contains(v, "2 runs approved") {
-		t.Fatalf("after y: overlay=%s, want the success toast:\n%s", app.TopOverlay(), v)
-	}
+		app = press(t, app, "A")
+		app, _ = app.Update(KeyMsg{Key: "y"})
+		if app.approving == nil || app.TopOverlay() != OverlayNone {
+			t.Fatalf("y did not start the approval off the key path")
+		}
+		app = settleApproval(t, app)
+		if len(calls) != 1 || len(calls[0].Held) != 2 || calls[0].Held[1].ID != 9411 {
+			t.Fatalf("approve call = %+v, want one approve of #9412 and #9411", calls)
+		}
+		if v := screenText(app); app.TopOverlay() != OverlayNone || !strings.Contains(v, "2 runs approved") {
+			t.Fatalf("after y: overlay=%s, want the success toast:\n%s", app.TopOverlay(), v)
+		}
+	})
 }
 
 // Without write access A says a maintainer has to approve: no confirm,
@@ -110,30 +113,32 @@ func TestApproveWithoutWriteAccessSaysWhoCan(t *testing.T) {
 // The same flow from the detail view: A, then y, approves and returns
 // to the list. Keys that act on a job toast instead of acting.
 func TestApproveHeldForkRunFromDetail(t *testing.T) {
-	var calls []ActionRequest
-	app := verdictApp(verdictAppOptions{runs: []model.Run{heldRun(9412, "Unit tests"), heldRun(9411, "Lint")}, handler: approveRecorder(&calls), canPush: true})
-	app = press(t, app, "enter")
-	v := screenText(app)
-	if app.Route() != RouteDetail || !strings.Contains(v, "A approve and run") {
-		t.Fatalf("detail does not offer A: route=%s\n%s", app.Route(), v)
-	}
-	if !strings.Contains(v, "o browser · y copy URL · ⎋ back · ?") || strings.Contains(v, "rerun job") {
-		t.Fatalf("detail footer still offers keys that cannot help:\n%s", v)
-	}
-	for _, key := range []string{"r", "R", "x", "X", "w", "l", "enter"} {
-		app = press(t, app, key)
-		if app.Route() != RouteDetail || app.TopOverlay() != OverlayNone || len(calls) != 0 {
-			t.Fatalf("%s on a held run's detail acted: route=%s overlay=%s calls=%d", key, app.Route(), app.TopOverlay(), len(calls))
+	synctest.Test(t, func(t *testing.T) {
+		var calls []ActionRequest
+		app := verdictApp(verdictAppOptions{runs: []model.Run{heldRun(9412, "Unit tests"), heldRun(9411, "Lint")}, handler: approveRecorder(&calls), canPush: true})
+		app = press(t, app, "enter")
+		v := screenText(app)
+		if app.Route() != RouteDetail || !strings.Contains(v, "A approve and run") {
+			t.Fatalf("detail does not offer A: route=%s\n%s", app.Route(), v)
 		}
-	}
-	if !strings.Contains(screenText(app), "no job to open, rerun, cancel or watch") {
-		t.Fatalf("hidden keys do not say why:\n%s", screenText(app))
-	}
-	app = press(t, app, "A")
-	app = settleApproval(t, press(t, app, "y"))
-	if len(calls) != 1 || len(calls[0].Held) != 2 || app.Route() != RouteRuns {
-		t.Fatalf("y from detail: calls=%+v route=%s, want one approve and the list", calls, app.Route())
-	}
+		if !strings.Contains(v, "o browser · y copy URL · ⎋ back · ?") || strings.Contains(v, "rerun job") {
+			t.Fatalf("detail footer still offers keys that cannot help:\n%s", v)
+		}
+		for _, key := range []string{"r", "R", "x", "X", "w", "l", "enter"} {
+			app = press(t, app, key)
+			if app.Route() != RouteDetail || app.TopOverlay() != OverlayNone || len(calls) != 0 {
+				t.Fatalf("%s on a held run's detail acted: route=%s overlay=%s calls=%d", key, app.Route(), app.TopOverlay(), len(calls))
+			}
+		}
+		if !strings.Contains(screenText(app), "no job to open, rerun, cancel or watch") {
+			t.Fatalf("hidden keys do not say why:\n%s", screenText(app))
+		}
+		app = press(t, app, "A")
+		app = settleApproval(t, press(t, app, "y"))
+		if len(calls) != 1 || len(calls[0].Held) != 2 || app.Route() != RouteRuns {
+			t.Fatalf("y from detail: calls=%+v route=%s, want one approve and the list", calls, app.Route())
+		}
+	})
 }
 
 // A failed detail load leaves no jobs on screen; that proves nothing
@@ -171,51 +176,46 @@ func TestApproveHeldBotRunPointsToTheWeb(t *testing.T) {
 // a failed read keeps the row failing and warns once. The filter finds
 // a row by the verdict words it shows.
 func TestRedRowsGetTheirVerdictInTheBackground(t *testing.T) {
-	missed := model.Run{ID: 7, RunNumber: 7, Name: "Unit tests", Event: "pull_request", HeadBranch: "main", Status: model.StatusCompleted, Conclusion: model.ConclusionFailure, RunAttempt: 1}
-	broken := missed
-	broken.ID, broken.RunNumber = 8, 8
-	release := make(chan struct{})
-	resolver := func(_ context.Context, run model.Run) (model.RunVerdict, error) {
-		<-release
-		if run.ID == broken.ID {
-			return model.RunVerdict{}, errors.New("502")
+	synctest.Test(t, func(t *testing.T) {
+		missed := model.Run{ID: 7, RunNumber: 7, Name: "Unit tests", Event: "pull_request", HeadBranch: "main", Status: model.StatusCompleted, Conclusion: model.ConclusionFailure, RunAttempt: 1}
+		broken := missed
+		broken.ID, broken.RunNumber = 8, 8
+		release, unblock := newTestGate(t)
+		resolver := func(_ context.Context, run model.Run) (model.RunVerdict, error) {
+			<-release
+			if run.ID == broken.ID {
+				return model.RunVerdict{}, errors.New("502")
+			}
+			return model.RunVerdict{Verdict: model.VerdictNeverRan, Reason: model.ReasonApprovalMissed}, nil
 		}
-		return model.RunVerdict{Verdict: model.VerdictNeverRan, Reason: model.ReasonApprovalMissed}, nil
-	}
-	app := verdictApp(verdictAppOptions{runs: []model.Run{missed, broken}, resolver: resolver})
-	app, _ = app.Refresh()
-	if !strings.Contains(screenText(app), "2 failing") {
-		t.Fatalf("unread red rows do not count as failing:\n%s", screenText(app))
-	}
-	close(release)
-	deadline := time.Now().Add(2 * time.Second)
-	for app.verdictFetch != nil && time.Now().Before(deadline) {
+		app := verdictApp(verdictAppOptions{runs: []model.Run{missed, broken}, resolver: resolver})
 		app, _ = app.Refresh()
-		time.Sleep(10 * time.Millisecond)
-	}
-	for _, want := range []string{"1 failing", "1 never ran", "missed", "could not read why a run is red"} {
-		if !strings.Contains(screenText(app), want) {
-			t.Fatalf("view lacks %q:\n%s", want, screenText(app))
+		if !strings.Contains(screenText(app), "2 failing") {
+			t.Fatalf("unread red rows do not count as failing:\n%s", screenText(app))
 		}
-	}
-	for _, key := range []string{"/", "m", "i", "s", "s", "e", "d", "enter"} {
-		app, _ = app.Update(KeyMsg{Key: key})
-	}
-	if rows := app.runs.FilteredRuns(); len(rows) != 1 || rows[0].ID != missed.ID {
-		t.Fatalf("/missed matched %d rows, want #7 only", len(rows))
-	}
+		unblock()
+		synctest.Wait()
+		app, _ = app.Refresh()
+		for _, want := range []string{"1 failing", "1 never ran", "missed", "could not read why a run is red"} {
+			if !strings.Contains(screenText(app), want) {
+				t.Fatalf("view lacks %q:\n%s", want, screenText(app))
+			}
+		}
+		for _, key := range []string{"/", "m", "i", "s", "s", "e", "d", "enter"} {
+			app, _ = app.Update(KeyMsg{Key: key})
+		}
+		if rows := app.runs.FilteredRuns(); len(rows) != 1 || rows[0].ID != missed.ID {
+			t.Fatalf("/missed matched %d rows, want #7 only", len(rows))
+		}
+	})
 }
 
-// settleApproval ticks until the approval in flight has landed.
 func settleApproval(t *testing.T, app App) App {
 	t.Helper()
-	deadline := time.Now().Add(2 * time.Second)
-	for app.approving != nil {
-		if time.Now().After(deadline) {
-			t.Fatal("the approval never landed")
-		}
-		app, _ = app.Refresh()
-		time.Sleep(5 * time.Millisecond)
+	synctest.Wait()
+	app, _ = app.Refresh()
+	if app.approving != nil {
+		t.Fatal("the approval never landed")
 	}
 	return settleApp(t, app)
 }
@@ -223,38 +223,43 @@ func settleApproval(t *testing.T, app App) App {
 // Esc while the approvals run cannot lose their outcome: GitHub
 // accepted them, and the toast still says so.
 func TestApprovalOutcomeSurvivesEsc(t *testing.T) {
-	release := make(chan struct{})
-	app := verdictApp(verdictAppOptions{runs: []model.Run{heldRun(9412, "Unit tests"), heldRun(9411, "Lint")}, canPush: true,
-		handler: func(request ActionRequest) (usecase.ActionResult, error) {
-			<-release
-			return usecase.ActionResult{Action: request.Action, Message: "2 runs approved · they start shortly"}, nil
-		}})
-	app = press(t, app, "A")
-	app, _ = app.Update(KeyMsg{Key: "y"})
-	app, _ = app.Update(KeyMsg{Key: "esc"})
-	close(release)
-	app = settleApproval(t, app)
-	if !strings.Contains(screenText(app), "2 runs approved") {
-		t.Fatalf("the approval's outcome was lost:\n%s", screenText(app))
-	}
+	synctest.Test(t, func(t *testing.T) {
+		release, unblock := newTestGate(t)
+		app := verdictApp(verdictAppOptions{runs: []model.Run{heldRun(9412, "Unit tests"), heldRun(9411, "Lint")}, canPush: true,
+			handler: func(request ActionRequest) (usecase.ActionResult, error) {
+				<-release
+				return usecase.ActionResult{Action: request.Action, Message: "2 runs approved · they start shortly"}, nil
+			}})
+		app = press(t, app, "A")
+		app, _ = app.Update(KeyMsg{Key: "y"})
+		app, _ = app.Update(KeyMsg{Key: "esc"})
+		unblock()
+		app = settleApproval(t, app)
+		if !strings.Contains(screenText(app), "2 runs approved") {
+			t.Fatalf("the approval's outcome was lost:\n%s", screenText(app))
+		}
+	})
 }
 
 // A key that lands just as the access check opens the confirm is not
 // an answer to it: y meant "copy URL" on the screen below.
 func TestAKeyArrivingWithTheConfirmDoesNotAnswerIt(t *testing.T) {
-	var calls []ActionRequest
-	app := verdictApp(verdictAppOptions{runs: []model.Run{heldRun(9412, "Unit tests")}, handler: approveRecorder(&calls), canPush: true})
-	app, _ = app.Update(KeyMsg{Key: "A"})
-	for app.load != nil {
-		if done, _, _, _ := app.load.snapshot(); done {
-			break
+	synctest.Test(t, func(t *testing.T) {
+		var calls []ActionRequest
+		app := verdictApp(verdictAppOptions{runs: []model.Run{heldRun(9412, "Unit tests")}, handler: approveRecorder(&calls), canPush: true})
+		app, _ = app.Update(KeyMsg{Key: "A"})
+		synctest.Wait()
+		if app.load == nil {
+			t.Fatal("approval access check never started")
 		}
-		time.Sleep(time.Millisecond)
-	}
-	app, _ = app.Update(KeyMsg{Key: "y"})
-	if app.TopOverlay() != OverlayConfirm || app.approving != nil || len(calls) != 0 {
-		t.Fatalf("the y that surfaced the confirm answered it: overlay=%s approving=%v", app.TopOverlay(), app.approving != nil)
-	}
+		if done, _, _, _ := app.load.snapshot(); !done {
+			t.Fatal("approval access check never finished")
+		}
+		app, _ = app.Update(KeyMsg{Key: "y"})
+		if app.TopOverlay() != OverlayConfirm || app.approving != nil || len(calls) != 0 {
+			t.Fatalf("the y that surfaced the confirm answered it: overlay=%s approving=%v", app.TopOverlay(), app.approving != nil)
+		}
+	})
 }
 
 // Once GitHub says the credentials cannot write here, the list stops
@@ -288,20 +293,22 @@ func TestNoWriteAccessHidesTheApproveHint(t *testing.T) {
 // A second A while the approvals run says so instead of asking again
 // about runs that may already be approved.
 func TestASecondAWhileApprovingDoesNotAskAgain(t *testing.T) {
-	release := make(chan struct{})
-	app := verdictApp(verdictAppOptions{runs: []model.Run{heldRun(9412, "Unit tests"), heldRun(9411, "Lint")}, canPush: true,
-		handler: func(request ActionRequest) (usecase.ActionResult, error) {
-			<-release
-			return usecase.ActionResult{Action: request.Action, Message: "2 runs approved · they start shortly"}, nil
-		}})
-	app = press(t, app, "A")
-	app, _ = app.Update(KeyMsg{Key: "y"})
-	app = press(t, app, "A")
-	if app.TopOverlay() == OverlayConfirm || !strings.Contains(screenText(app), "an approval is still running") {
-		t.Fatalf("second A: overlay=%s\n%s", app.TopOverlay(), screenText(app))
-	}
-	close(release)
-	settleApproval(t, app)
+	synctest.Test(t, func(t *testing.T) {
+		release, unblock := newTestGate(t)
+		app := verdictApp(verdictAppOptions{runs: []model.Run{heldRun(9412, "Unit tests"), heldRun(9411, "Lint")}, canPush: true,
+			handler: func(request ActionRequest) (usecase.ActionResult, error) {
+				<-release
+				return usecase.ActionResult{Action: request.Action, Message: "2 runs approved · they start shortly"}, nil
+			}})
+		app = press(t, app, "A")
+		app, _ = app.Update(KeyMsg{Key: "y"})
+		app = press(t, app, "A")
+		if app.TopOverlay() == OverlayConfirm || !strings.Contains(screenText(app), "an approval is still running") {
+			t.Fatalf("second A: overlay=%s\n%s", app.TopOverlay(), screenText(app))
+		}
+		unblock()
+		settleApproval(t, app)
+	})
 }
 
 // The access check landing while another question is open must not
@@ -343,23 +350,25 @@ func TestAccessCheckNeverReplacesAnOpenConfirm(t *testing.T) {
 // Only an Esc is held back when an approval's outcome lands with it:
 // any other key (a j, a character typed into a form) still acts.
 func TestApprovalLandingKeepsOtherKeys(t *testing.T) {
-	var calls []ActionRequest
-	app := verdictApp(verdictAppOptions{runs: []model.Run{heldRun(9412, "Unit tests"), heldRun(9411, "Lint")}, handler: approveRecorder(&calls), canPush: true})
-	app = press(t, app, "A")
-	app, _ = app.Update(KeyMsg{Key: "y"})
-	deadline := time.Now().Add(2 * time.Second)
-	for {
+	synctest.Test(t, func(t *testing.T) {
+		var calls []ActionRequest
+		app := verdictApp(verdictAppOptions{runs: []model.Run{heldRun(9412, "Unit tests"), heldRun(9411, "Lint")}, handler: approveRecorder(&calls), canPush: true})
+		app = press(t, app, "A")
+		app, _ = app.Update(KeyMsg{Key: "y"})
+		synctest.Wait()
+		if app.approving == nil {
+			t.Fatal("approval never started")
+		}
 		app.approving.mu.Lock()
 		done := app.approving.done
 		app.approving.mu.Unlock()
-		if done || time.Now().After(deadline) {
-			break
+		if !done {
+			t.Fatal("approval never finished")
 		}
-		time.Sleep(time.Millisecond)
-	}
-	before := app.runs.Selected
-	app, _ = app.Update(KeyMsg{Key: "j"})
-	if app.runs.Selected == before || app.approving != nil {
-		t.Fatalf("j with the landing outcome: selected %d → %d, approving=%v", before, app.runs.Selected, app.approving != nil)
-	}
+		before := app.runs.Selected
+		app, _ = app.Update(KeyMsg{Key: "j"})
+		if app.runs.Selected == before || app.approving != nil {
+			t.Fatalf("j with the landing outcome: selected %d → %d, approving=%v", before, app.runs.Selected, app.approving != nil)
+		}
+	})
 }

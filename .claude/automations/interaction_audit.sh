@@ -21,8 +21,6 @@ case "$bin" in
   *) abs_bin="$root/$bin" ;;
 esac
 
-go test -race ./internal/tui ./internal/tui/overlay/... ./internal/tui/screens/...
-
 scenarios=(
   welcome-enter
   global-help
@@ -57,6 +55,7 @@ scenarios=(
   log-compact-jump-echo
   watch-toggle
   pack-board
+  pack-board-settled
   dispatch-fill
   palette-caches
   caches-delete-confirm
@@ -89,13 +88,19 @@ scenarios=(
   runs-branch-miss-scope
 )
 
+if (( $# > 0 )); then
+  scenarios=("$@")
+else
+  go test -race ./internal/tui ./internal/tui/overlay/... ./internal/tui/screens/...
+fi
+
 adapter_for() {
   case "$1" in
     runs-select) printf 'green' ;;
     runs-actor-me | runs-actor-palette) printf 'actors' ;;
     runs-actor-anon) printf 'actors_anon' ;;
     watch-toggle | keymap-watch) printf 'running' ;;
-    pack-board) printf 'pack' ;;
+    pack-board*) printf 'pack' ;;
     failure-log-refetch) printf 'log_refetch' ;;
     failure-timestamps) printf 'failure_annotations' ;;
     log-compact-* | log-range-search | log-match-grouped | log-fold-count | timejump-small | timejump-tiny) printf 'noisy' ;;
@@ -147,7 +152,6 @@ keys_for() {
     log-compact-warning) printf 'enter l G' ;;
     log-compact-jump-echo) printf 'enter l t 1 7 : 0 0 enter G' ;;
     watch-toggle) printf 'w f d' ;;
-    pack-board) printf 'j w f' ;;
     dispatch-fill) printf 'D T v 0 . 1 2 . 0 tab right' ;;
     palette-caches) printf ': c a c h e s enter' ;;
     caches-delete-confirm) printf ': c a c h e s enter d' ;;
@@ -191,8 +195,9 @@ args_for() {
 # config.toml for scenarios that need a pinned poll interval or keymap.
 config_for() {
   case "$1" in
-    # Keep the settled toast from racing this follow-footer capture.
+    # Exercise follow while the board is live and after it settles.
     pack-board) printf 'poll_min_ms = 30000\npoll_max_ms = 30000\n' ;;
+    pack-board-settled) printf 'poll_min_ms = 250\npoll_max_ms = 250\n' ;;
     keymap-help) printf '[keybindings]\nhelp = "h"\n' ;;
     keymap-watch) printf '[keybindings]\ncancel = "c"\nfollow = "e"\n' ;;
     *) printf '' ;;
@@ -235,12 +240,19 @@ out_dir=".claude/automations/screenshots/interactions"
 mkdir -p "$out_dir"
 # A fixed short download root keeps the 80-col path-subline assertion
 # deterministic (mktemp -d paths overflow the row at 80 cols).
-rm -rf /tmp/hound-ia-dl
-mkdir -p /tmp/hound-ia-dl
+download_root=
+if [[ " ${scenarios[*]} " == *" detail-artifact-download "* ]]; then
+  download_root=/tmp/hound-ia-dl
+  rm -rf "$download_root"
+  mkdir -p "$download_root"
+fi
 config_root="$(mktemp -d "${TMPDIR:-/tmp}/hound-ia-cfg.XXXXXX")"
 
 for scenario in "${scenarios[@]}"; do
   assertion=".claude/automations/interactions/${scenario}.json"
+  if [ "$scenario" = pack-board-settled ]; then
+    assertion=".claude/automations/interactions/pack-board.json"
+  fi
   if [ ! -f "$assertion" ]; then
     echo "missing interaction assertion file: $assertion" >&2
     exit 1
@@ -280,34 +292,55 @@ RUNNER
   }
   trap cleanup EXIT
   shux pane set-size -s "$session" --cols "$cols" --rows "$rows" >/dev/null
+  txt="$out_dir/${scenario}.txt"
+  png="$out_dir/${scenario}.png"
   case "$scenario" in
+    pack-board*)
+      shux pane wait-for -s "$session" -p "$pane" --lines "$rows" --text 'Deploy Pages' --timeout 8s >/dev/null
+      send_key "$session" j
+      send_key "$session" w
+      shux pane wait-for -s "$session" -p "$pane" --lines "$rows" --text 'hound the hunt' --timeout 8s >/dev/null
+      if [ "$scenario" = pack-board-settled ]; then
+        shux pane wait-for -s "$session" -p "$pane" --lines "$rows" --text "the hunt's home" --timeout 8s --poll-ms 20 >/dev/null
+      fi
+      send_key "$session" f
+      shux pane wait-for -s "$session" -p "$pane" --lines "$rows" --regex '(?s)follow ●.*drill in|g dismiss all' --timeout 8s >/dev/null
+      shux pane capture -s "$session" --lines "$rows" --format plain >"$txt"
+      # Settlement can cover both the follow indicator and the drill-in
+      # hint. Dismiss the toast and assert the underlying board itself.
+      if grep -Fq 'g dismiss all' "$txt"; then
+        send_key "$session" g
+      fi
+      if ! grep -Fq 'follow ●' "$txt" || ! grep -Fq 'drill in' "$txt"; then
+        shux pane wait-for -s "$session" -p "$pane" --lines "$rows" --regex '(?s)follow ●.*drill in' --timeout 8s >/dev/null
+        shux pane capture -s "$session" --lines "$rows" --format plain >"$txt"
+      fi
+      ;;
     startup-welcome*)
       shux pane wait-for -s "$session" --text 'Press Enter to continue' --timeout 2s >/dev/null ;;
     *) shux pane wait-for -s "$session" --text 'hound' --timeout-ms 20000 >/dev/null ;;
   esac
-  sleep 0.1
-  for key in $(keys_for "$scenario"); do
-    send_key "$session" "$key"
-    case "$scenario:$key" in
-      watch-done-timestamps:w)
-        shux pane wait-for -s "$session" -p "$pane" --text 'watch · CI #570' --timeout 8s >/dev/null ;;
-      startup-welcome-continue:enter)
-        shux pane wait-for -s "$session" -p "$pane" --text 'picking up the scent' --timeout 1s >/dev/null ;;
-      # enter opens detail and l fetches a log: let the load land, or the
-      # next key reaches a screen it was not meant for. Bounded, since a
-      # spinner never goes quiet.
-      *:enter | *:l) shux pane wait-settled "$pane" --quiet 150ms --timeout 2s >/dev/null || true ;;
-      # Live screens (the hunt board polls a moving fake) keep the short
-      # gap, or they move on before the capture.
-      *) sleep 0.08 ;;
-    esac
-  done
-  needle="$(python3 -c 'import json, sys; print(json.load(open(sys.argv[1]))["contains"][0])' "$assertion")"
-  shux pane wait-for -s "$session" --text "$needle" --timeout-ms 20000 >/dev/null
-  sleep 0.15
-  txt="$out_dir/${scenario}.txt"
-  png="$out_dir/${scenario}.png"
-  shux pane capture -s "$session" --lines "$rows" --format plain >"$txt"
+  if [[ "$scenario" != pack-board* ]]; then
+    sleep 0.1
+    for key in $(keys_for "$scenario"); do
+      send_key "$session" "$key"
+      case "$scenario:$key" in
+        watch-done-timestamps:w)
+          shux pane wait-for -s "$session" -p "$pane" --text 'watch · CI #570' --timeout 8s >/dev/null ;;
+        startup-welcome-continue:enter)
+          shux pane wait-for -s "$session" -p "$pane" --text 'picking up the scent' --timeout 1s >/dev/null ;;
+        # enter opens detail and l fetches a log: let the load land, or the
+        # next key reaches a screen it was not meant for. Bounded, since a
+        # spinner never goes quiet.
+        *:enter | *:l) shux pane wait-settled "$pane" --quiet 150ms --timeout 2s >/dev/null || true ;;
+        *) sleep 0.08 ;;
+      esac
+    done
+    needle="$(python3 -c 'import json, sys; print(json.load(open(sys.argv[1]))["contains"][0])' "$assertion")"
+    shux pane wait-for -s "$session" --text "$needle" --timeout-ms 20000 >/dev/null
+    sleep 0.15
+    shux pane capture -s "$session" --lines "$rows" --format plain >"$txt"
+  fi
   shux pane snapshot -s "$session" -o "$png" >/dev/null
   python3 .claude/automations/verify_capture.py "$assertion" "$txt" "$png" "$cols" "$rows"
   cleanup
@@ -315,5 +348,8 @@ RUNNER
   printf "audited real-pty interaction %s -> %s\n" "$scenario" "$png"
 done
 
-rm -rf /tmp/hound-ia-dl "$config_root"
+rm -rf "$config_root"
+if [ -n "$download_root" ]; then
+  rm -rf "$download_root"
+fi
 echo "interaction audit passed"

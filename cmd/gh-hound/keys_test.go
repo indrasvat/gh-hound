@@ -6,6 +6,7 @@ import (
 	"strings"
 	"testing"
 	"testing/iotest"
+	"testing/synctest"
 	"time"
 	"unicode"
 	"unicode/utf8"
@@ -164,22 +165,21 @@ func TestReadKeysDeliversATrailingEscWithoutWaiting(t *testing.T) {
 // An escape sequence split across writes (a full read, or SSH) is one
 // key when its rest arrives inside the escape window.
 func TestReadKeysJoinsASequenceSplitAcrossWrites(t *testing.T) {
-	stdin, keys := io.Pipe()
-	defer func() { _ = keys.Close() }()
-	events := readKeys(stdin)
-	go func() {
-		_, _ = io.WriteString(keys, "\x1b")
-		time.Sleep(escDelay / 5)
-		_, _ = io.WriteString(keys, "[Bj")
-	}()
-	for _, want := range []string{"down", "j"} {
-		select {
-		case event := <-events:
-			if event.key != want {
-				t.Fatalf("key = %q, want %q", event.key, want)
-			}
-		case <-time.After(time.Second):
-			t.Fatalf("%q never arrived", want)
+	synctest.Test(t, func(t *testing.T) {
+		stdin, keys := io.Pipe()
+		events := readKeys(stdin)
+		go func() {
+			defer func() { _ = keys.Close() }()
+			_, _ = io.WriteString(keys, "\x1b")
+			time.Sleep(escDelay / 5) //nolint:forbidigo // advances synctest fake clock
+			_, _ = io.WriteString(keys, "[Bj")
+		}()
+		var got []string
+		for event := <-events; event.err == nil; event = <-events {
+			got = append(got, event.key)
 		}
-	}
+		if want := []string{"down", "j"}; !slices.Equal(got, want) {
+			t.Fatalf("keys = %q, want %q", got, want)
+		}
+	})
 }

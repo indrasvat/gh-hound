@@ -4,7 +4,7 @@ import (
 	"context"
 	"strings"
 	"testing"
-	"time"
+	"testing/synctest"
 
 	"github.com/indrasvat/gh-hound/internal/config"
 	"github.com/indrasvat/gh-hound/internal/model"
@@ -155,25 +155,27 @@ func TestPaletteTypesTheOldHelpKeyAfterHelpMoves(t *testing.T) {
 // arrives: the key belongs to the screen the fetch opens (here a typing
 // form), so it must be read there, not translated for the runs list.
 func TestKeyIsReadWhereADrainedFetchLandsIt(t *testing.T) {
-	app := keymapTestApp(t, map[string]string{"help": "h"})
-	app.dispatchWorkflowsResolver = func(context.Context) ([]dispatch.Workflow, error) {
-		return []dispatch.Workflow{sampleDispatchModel().Workflow}, nil
-	}
-	app = pressKeys(app, "D")
-	deadline := time.Now().Add(2 * time.Second)
-	for app.load != nil {
-		if done, _, _, _ := app.load.snapshot(); done {
-			break
+	synctest.Test(t, func(t *testing.T) {
+		app := keymapTestApp(t, map[string]string{"help": "h"})
+		app.dispatchWorkflowsResolver = func(context.Context) ([]dispatch.Workflow, error) {
+			return []dispatch.Workflow{sampleDispatchModel().Workflow}, nil
 		}
-		if time.Now().After(deadline) {
+		app = pressKeys(app, "D")
+		synctest.Wait()
+		if app.load == nil {
+			t.Fatal("workflows fetch never started")
+		}
+		if done, _, _, _ := app.load.snapshot(); !done {
 			t.Fatal("workflows fetch did not finish")
 		}
-		time.Sleep(time.Millisecond)
-	}
-	app = pressKeys(app, "h")
-	if app.Route() != RouteDispatch || app.dispatch.Fields[0].Value != "h" {
-		t.Fatalf("route %v, version field %q: want dispatch with h typed", app.Route(), app.dispatch.Fields[0].Value)
-	}
+		app = pressKeys(app, "h")
+		if app.Route() != RouteDispatch || len(app.dispatch.Fields) == 0 {
+			t.Fatalf("route %v, fields %d: want dispatch with a version field", app.Route(), len(app.dispatch.Fields))
+		}
+		if got := app.dispatch.Fields[0].Value; got != "h" {
+			t.Fatalf("version field = %q, want h", got)
+		}
+	})
 }
 
 // Help opened while a fetch is out stays on top when the fetch lands a
