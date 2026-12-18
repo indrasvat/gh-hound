@@ -27,11 +27,13 @@ const (
 )
 
 type Config struct {
-	DefaultScope Scope
-	AutoWatch    bool
-	Welcome      bool
-	PerPage      int
-	TriageLimit  int
+	DefaultScope  Scope
+	AutoWatch     bool
+	Welcome       bool
+	PerPage       int
+	TriageLimit   int
+	CacheEnabled  bool
+	CacheMaxBytes int64
 	// DiffMaxPages bounds the regression scan's history walk (pages of
 	// 100 runs). Hitting the cap yields an inconclusive verdict.
 	DiffMaxPages int
@@ -89,6 +91,8 @@ type fileConfig struct {
 	Welcome       *bool             `toml:"welcome"`
 	PerPage       *int              `toml:"per_page"`
 	TriageLimit   *int              `toml:"triage_limit"`
+	CacheEnabled  *bool             `toml:"cache"`
+	CacheMaxBytes *int64            `toml:"cache_max_bytes"`
 	DiffMaxPages  *int              `toml:"diff_max_pages"`
 	WatchGroupMax *int              `toml:"watch_group_max"`
 	Theme         *string           `toml:"theme"`
@@ -114,6 +118,8 @@ func Default() Config {
 		Welcome:       true,
 		PerPage:       30,
 		TriageLimit:   5,
+		CacheEnabled:  true,
+		CacheMaxBytes: 256 * 1024 * 1024,
 		DiffMaxPages:  10,
 		WatchGroupMax: 10,
 		Theme:         ThemeBramble,
@@ -169,6 +175,9 @@ func (c Config) Validate() error {
 	}
 	if c.TriageLimit < 0 || c.TriageLimit > 100 {
 		return fmt.Errorf("triage_limit must be between 0 and 100, got %d", c.TriageLimit)
+	}
+	if c.CacheMaxBytes <= 0 {
+		return fmt.Errorf("cache_max_bytes must be positive, got %d", c.CacheMaxBytes)
 	}
 	if c.DiffMaxPages < 1 || c.DiffMaxPages > 100 {
 		return fmt.Errorf("diff_max_pages must be between 1 and 100, got %d", c.DiffMaxPages)
@@ -282,6 +291,12 @@ func loadFile(path string, cfg *Config) error {
 	if fc.TriageLimit != nil {
 		cfg.TriageLimit = *fc.TriageLimit
 	}
+	if fc.CacheEnabled != nil {
+		cfg.CacheEnabled = *fc.CacheEnabled
+	}
+	if fc.CacheMaxBytes != nil {
+		cfg.CacheMaxBytes = *fc.CacheMaxBytes
+	}
 	if fc.DiffMaxPages != nil {
 		cfg.DiffMaxPages = *fc.DiffMaxPages
 	}
@@ -349,6 +364,27 @@ func applyEnv(lookup func(string) (string, bool), cfg *Config) error {
 			return fmt.Errorf("parse HOUND_TRIAGE_LIMIT: %w", err)
 		}
 		cfg.TriageLimit = parsed
+	}
+	if value, ok := lookup("HOUND_CACHE"); ok {
+		switch value {
+		case "on":
+			cfg.CacheEnabled = true
+		case "off":
+			cfg.CacheEnabled = false
+		default:
+			parsed, err := strconv.ParseBool(value)
+			if err != nil {
+				return fmt.Errorf("parse HOUND_CACHE: %w", err)
+			}
+			cfg.CacheEnabled = parsed
+		}
+	}
+	if value, ok := lookup("HOUND_CACHE_MAX_BYTES"); ok {
+		parsed, err := strconv.ParseInt(value, 10, 64)
+		if err != nil {
+			return fmt.Errorf("parse HOUND_CACHE_MAX_BYTES: %w", err)
+		}
+		cfg.CacheMaxBytes = parsed
 	}
 	if value, ok := lookup("HOUND_DIFF_MAX_PAGES"); ok {
 		parsed, err := strconv.Atoi(value)

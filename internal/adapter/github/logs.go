@@ -32,8 +32,16 @@ func (c *Client) FetchJobLogWithProgress(ctx context.Context, repo string, jobID
 }
 
 func (c *Client) fetchJobLog(ctx context.Context, repo string, jobID int64, progress func(read, total int64)) (string, error) {
-	resource := resourcePath(repo, "actions/jobs/"+strconv.FormatInt(jobID, 10)+"/logs")
+	start := time.Now()
+	job := resourcePath(repo, "actions/jobs/"+strconv.FormatInt(jobID, 10))
+	resource := job + "/logs"
 	endpoint := c.baseURL + resource
+	scope := c.currentCacheScope()
+	key := cacheKey(scope, endpoint)
+	if hit, ok := c.disk.load(key); ok && hit.immutable {
+		c.traceDiskHit(ctx, resource, start)
+		return string(hit.body), nil
+	}
 	body, status, err := c.fetchLogURL(ctx, endpoint, resource, progress)
 	if err != nil {
 		return "", err
@@ -57,6 +65,9 @@ func (c *Client) fetchJobLog(ctx context.Context, repo string, jobID int64, prog
 	// Only the API's own 410 means retention.
 	if status == http.StatusNotFound || status == http.StatusGone {
 		return "", usecase.LogUnavailableError{Status: http.StatusNotFound}
+	}
+	if _, done := c.finishedJobs.Load(job); done && c.currentCacheScope() == scope {
+		c.disk.store(key, cacheEntry{body: body, immutable: true})
 	}
 	return string(body), nil
 }

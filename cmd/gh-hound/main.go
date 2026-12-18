@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"cmp"
 	"context"
+	"crypto/sha256"
 	"errors"
 	"fmt"
 	"io"
@@ -1592,12 +1593,13 @@ func defaultTUIApp(ctx context.Context, runtime commandRuntime, build tui.BuildI
 		GitHub:     githubClient,
 		Repository: repoProvider,
 	}.Resolve(ctx, usecase.LaunchRequest{
-		Repo:    options.Repo,
-		Branch:  options.Branch,
-		All:     options.All,
-		Route:   options.LaunchRoute,
-		PerPage: cfg.PerPage,
-		Actor:   actor,
+		Repo:         options.Repo,
+		Branch:       options.Branch,
+		All:          options.All,
+		Route:        options.LaunchRoute,
+		PerPage:      cfg.PerPage,
+		PreferCached: true,
+		Actor:        actor,
 	})
 	paceJobs := newSessionJobs(githubClient)
 	return tui.NewApp(tui.Options{
@@ -2247,14 +2249,23 @@ func runtimeWithGitHubClient(runtime commandRuntime, options cliOptions) (comman
 	if err != nil {
 		return runtime, closeTrace, err
 	}
+	cfg, err := defaultConfig(runtime.Env)
+	if err != nil {
+		return runtime, closeTrace, err
+	}
 	var loggerOptions github.ClientOptions
+	if cfg.CacheEnabled {
+		loggerOptions.CacheDir = config.CacheDir(runtime.Env)
+		loggerOptions.CacheMaxBytes = cfg.CacheMaxBytes
+		loggerOptions.CacheScope = client.Transport.(*authTransport).cacheScope
+	}
 	if options.TraceHTTP {
 		configured, err := logging.Configure(logging.Options{StateHome: runtime.StateHome, Level: "debug"})
 		if err != nil {
 			return runtime, closeTrace, err
 		}
 		closeTrace = configured.Close
-		loggerOptions = github.ClientOptions{TraceHTTP: true, Logger: configured.Logger}
+		loggerOptions.TraceHTTP, loggerOptions.Logger = true, configured.Logger
 	}
 	runtime.GitHub = github.NewClientWithOptions("https://api.github.com", client, loggerOptions)
 	return runtime, closeTrace, nil
@@ -3026,6 +3037,16 @@ type tokenRefresh struct {
 	token string
 }
 
+func tokenScope(token string) string {
+	return fmt.Sprintf("%x", sha256.Sum256([]byte(token)))
+}
+
+func (t *authTransport) cacheScope() string {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	return tokenScope(t.token)
+}
+
 func (t *authTransport) RoundTrip(req *http.Request) (*http.Response, error) {
 	if !isGitHubHost(req.URL.Hostname()) {
 		return t.base.RoundTrip(req)
@@ -3035,6 +3056,10 @@ func (t *authTransport) RoundTrip(req *http.Request) (*http.Response, error) {
 	t.mu.Unlock()
 	request := req.Clone(req.Context())
 	request.Header.Set("Authorization", "Bearer "+token)
+	if scope := github.RequestCacheScope(req.Context()); scope != "" && scope != tokenScope(token) {
+		request.Header.Del("If-None-Match")
+		request.Header.Del("If-Modified-Since")
+	}
 	response, err := t.base.RoundTrip(request)
 	if err != nil || response.StatusCode != http.StatusUnauthorized || t.refresh == nil {
 		return response, err
@@ -3059,6 +3084,8 @@ func (t *authTransport) RoundTrip(req *http.Request) (*http.Response, error) {
 	}
 	_ = response.Body.Close()
 	retry.Header.Set("Authorization", "Bearer "+newToken)
+	retry.Header.Del("If-None-Match")
+	retry.Header.Del("If-Modified-Since")
 	return t.base.RoundTrip(retry)
 }
 

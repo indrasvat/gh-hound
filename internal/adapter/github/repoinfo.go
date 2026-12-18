@@ -14,7 +14,7 @@ func (c *Client) DefaultBranch(ctx context.Context, repo string) (string, error)
 	var payload struct {
 		DefaultBranch string `json:"default_branch"`
 	}
-	if err := c.getJSON(ctx, resourcePath(repo, ""), nil, &payload); err != nil {
+	if err := c.getDiskJSON(ctx, resourcePath(repo, ""), nil, &payload, revalidateResponse); err != nil {
 		return "", err
 	}
 	if payload.DefaultBranch == "" {

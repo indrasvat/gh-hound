@@ -585,7 +585,7 @@ func NewApp(options Options) App {
 	routeErrors := map[Route]string{}
 	initialDetail := detail.Model{}
 	if run, ok := runsModel.SelectedRun(); ok {
-		if options.DetailResolver != nil {
+		if options.DetailResolver != nil && !launch.Cached {
 			resolved, err := options.DetailResolver(context.Background(), run)
 			if err != nil {
 				routeErrors[RouteDetail] = "detail unavailable: " + err.Error()
@@ -660,6 +660,9 @@ func NewApp(options Options) App {
 		app.routes = []Route{RouteRuns}
 		app.launchRoute = RouteRuns
 		app = app.openDispatch()
+	}
+	if launch.Cached && route == RouteRuns {
+		app = app.startRunsPoll()
 	}
 	return app
 }
