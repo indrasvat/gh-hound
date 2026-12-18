@@ -279,6 +279,33 @@ func TestFinishedWatchUpdatesDetailAndRunsBeforeAnotherPoll(t *testing.T) {
 	}
 }
 
+func TestFinishedWatchRemovesRunFromRunningOnlyCache(t *testing.T) {
+	app := watchTwoRunsApp(Options{
+		WatchResolver: func(_ context.Context, run model.Run) (watch.Model, error) {
+			run.Status, run.Conclusion = model.StatusCompleted, model.ConclusionSuccess
+			return watch.NewModel(watch.State{Run: run}), nil
+		},
+	})
+	defer app.Shutdown()
+	app.runs.Filter = "status:in_progress"
+	key := app.runs.ServerKey()
+	app = app.storeRuns(usecase.LaunchScopeBranch, key, app.runs.Context.Runs)
+	app = app.storeRuns(usecase.LaunchScopeRepo, "", app.runs.Context.Runs)
+	app, _ = app.Update(KeyMsg{Key: "w"})
+	app, _ = app.SettleLoads(time.Second)
+	app, _ = app.Update(KeyMsg{Key: "esc"})
+	if rows := app.runs.FilteredRuns(); len(rows) != 1 || rows[0].ID != watchRunB.ID {
+		t.Errorf("running-only list after detach: %v", rows)
+	}
+	if rows := app.runs.Context.RepoRuns; len(rows) != 2 || rows[0].Conclusion != model.ConclusionSuccess {
+		t.Errorf("unfiltered repository cache after detach: %v", rows)
+	}
+	app = app.applyRunsRefresh(fetchedRuns{rows: []model.Run{watchRunB}}, nil, key)
+	if rows := app.runs.FilteredRuns(); len(rows) != 1 || rows[0].ID != watchRunB.ID {
+		t.Errorf("running-only list after poll: %v", rows)
+	}
+}
+
 func TestFailureAndFinishedWatchToggleTimestamps(t *testing.T) {
 	for _, tc := range []struct {
 		route Route

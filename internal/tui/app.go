@@ -3620,17 +3620,26 @@ func (a App) setWatch(resolved watch.Model) App {
 		return prior.ID == run.ID && prior.RunAttempt <= run.RunAttempt &&
 			(prior.RunAttempt < run.RunAttempt || !prior.UpdatedAt.After(run.UpdatedAt))
 	}
-	update := func(rows []model.Run) []model.Run {
-		if i := slices.IndexFunc(rows, matches); i >= 0 {
-			rows = slices.Clone(rows)
-			rows[i] = run
+	update := func(rows []model.Run, scope usecase.LaunchScope) []model.Run {
+		i := slices.IndexFunc(rows, matches)
+		if i < 0 {
+			return rows
 		}
+		// A cached scope may have been fetched under a different status
+		// filter. Keep its rows consistent with its own server key.
+		_, qualifiers, _ := strings.Cut(a.runs.DataKeys[scope], " status:")
+		status, _, _ := strings.Cut(qualifiers, " ")
+		rows = slices.Clone(rows)
+		if status != "" && status != string(run.Status) && status != string(run.Conclusion) {
+			return slices.Delete(rows, i, i+1)
+		}
+		rows[i] = run
 		return rows
 	}
 	selected, _ := a.runs.SelectedRun()
-	a.runs.Context.Runs = update(a.runs.Context.Runs)
-	a.runs.Context.BranchRuns = update(a.runs.Context.BranchRuns)
-	a.runs.Context.RepoRuns = update(a.runs.Context.RepoRuns)
+	a.runs.Context.Runs = update(a.runs.Context.Runs, a.runs.Context.Scope)
+	a.runs.Context.BranchRuns = update(a.runs.Context.BranchRuns, usecase.LaunchScopeBranch)
+	a.runs.Context.RepoRuns = update(a.runs.Context.RepoRuns, usecase.LaunchScopeRepo)
 	a.runs.Selected = indexOfRun(a.runs.FilteredRuns(), selected.ID)
 	if matches(a.detail.Run) {
 		a.detail.Run = run
