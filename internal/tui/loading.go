@@ -177,8 +177,9 @@ func NewStartup(cfg config.Config, repo string, palette theme.Palette) Startup {
 	}
 }
 
-// ShowLoading skips the grace period when Enter dismisses the welcome banner.
-func (s *Startup) ShowLoading() {
+// ShowLoading keeps the welcome theme and skips the grace period after Enter.
+func (s *Startup) ShowLoading(th theme.Theme) {
+	s.theme = th
 	s.load.started = time.Now().Add(-loadGraceDelay)
 }
 

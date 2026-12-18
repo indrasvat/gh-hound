@@ -9,8 +9,10 @@ import (
 	"testing"
 	"time"
 
+	"github.com/charmbracelet/lipgloss/v2"
 	"github.com/charmbracelet/x/ansi"
 	"github.com/indrasvat/gh-hound/internal/model"
+	"github.com/indrasvat/gh-hound/internal/theme"
 	"github.com/indrasvat/gh-hound/internal/tui"
 	"github.com/indrasvat/gh-hound/internal/usecase"
 )
@@ -166,6 +168,51 @@ func TestWelcomeFirstRunLabelIsPersisted(t *testing.T) {
 	}
 }
 
+func TestWelcomeHelpCanQuitBeforeLaunchFinishes(t *testing.T) {
+	out, keys, github, done := startBlockedTUIWithEnv(t, map[string]string{"XDG_STATE_HOME": t.TempDir()})
+	waitForRunsRequest(t, github)
+	if _, err := io.WriteString(keys, "?q"); err != nil {
+		t.Fatal(err)
+	}
+	waitForOutput(t, out, "help · gh hound")
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Fatalf("runTUI err = %v", err)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("quit from welcome help waited for the network build")
+	}
+}
+
+func TestWelcomePaletteDefersActionsUntilTheLaunchIsReady(t *testing.T) {
+	out, keys, github, _ := startBlockedTUIWithEnv(t, map[string]string{"XDG_STATE_HOME": t.TempDir()})
+	waitForRunsRequest(t, github)
+	if _, err := io.WriteString(keys, ":diff\r"); err != nil {
+		t.Fatal(err)
+	}
+	waitForOutput(t, out, "picking up the scent")
+	if strings.Contains(ansi.Strip(out.String()), "no run selected") {
+		t.Fatal("palette action ran against the preview's empty runs list")
+	}
+}
+
+func TestWelcomeLoadingUsesTheThemeVisibleBeforeEnter(t *testing.T) {
+	out, keys, github, _ := startBlockedTUIWithEnv(t, map[string]string{
+		"XDG_STATE_HOME": t.TempDir(), "TERM": "xterm-256color", "COLORTERM": "truecolor",
+	})
+	waitForRunsRequest(t, github)
+	if _, err := io.WriteString(keys, "T\r"); err != nil {
+		t.Fatal(err)
+	}
+	waitForOutput(t, out, "picking up the scent")
+	boneLabel := lipgloss.NewStyle().Foreground(lipgloss.Color(theme.ForMode(theme.ModeBone).Muted)).
+		Render(" picking up the scent…")
+	if !strings.Contains(out.String(), boneLabel) {
+		t.Fatal("the loading frame reverted to the launch theme")
+	}
+}
+
 func waitForOutput(t *testing.T, out *syncBuffer, want string) {
 	t.Helper()
 	deadline := time.Now().Add(2 * time.Second)
@@ -195,18 +242,24 @@ func TestLiveLaunchPaintsBeforeTheRunsLoadAndKeepsTypedKeys(t *testing.T) {
 }
 
 func TestCtrlCQuitsWhileTheLaunchIsStillLoading(t *testing.T) {
-	_, keys, github, done := startBlockedTUIWithEnv(t, map[string]string{"XDG_STATE_HOME": t.TempDir()})
-	waitForRunsRequest(t, github)
-	if _, err := io.WriteString(keys, "\x03"); err != nil {
-		t.Fatal(err)
-	}
-	select {
-	case err := <-done:
-		if err != nil {
-			t.Fatalf("runTUI err = %v", err)
-		}
-	case <-time.After(time.Second):
-		t.Fatal("ctrl+c did not quit while the launch was loading")
+	for _, welcome := range []string{"true", "false"} {
+		t.Run("welcome="+welcome, func(t *testing.T) {
+			_, keys, github, done := startBlockedTUIWithEnv(t, map[string]string{
+				"HOUND_WELCOME": welcome, "XDG_STATE_HOME": t.TempDir(),
+			})
+			waitForRunsRequest(t, github)
+			if _, err := io.WriteString(keys, "\x03"); err != nil {
+				t.Fatal(err)
+			}
+			select {
+			case err := <-done:
+				if err != nil {
+					t.Fatalf("runTUI err = %v", err)
+				}
+			case <-time.After(time.Second):
+				t.Fatal("ctrl+c did not quit while the launch was loading")
+			}
+		})
 	}
 }
 

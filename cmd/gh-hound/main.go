@@ -1331,11 +1331,19 @@ func runTUI(ctx context.Context, runtime commandRuntime, info buildInfo, options
 			} else {
 				typed = append(typed, event.key)
 				if screen == &preview {
-					var handled bool
-					preview, handled = preview.Update(tui.KeyMsg{Key: event.key})
+					// Palette selections may need runs. Accept the key
+					// now and execute the action in the resolved app.
+					paletteSelection := preview.TopOverlay() == tui.OverlayPalette && event.key == "enter"
+					handled := true
+					if !paletteSelection {
+						preview, handled = preview.Update(tui.KeyMsg{Key: event.key})
+						if preview.ShouldQuit() {
+							return nil
+						}
+					}
 					previewed = len(typed)
-					if preview.Route() != tui.RouteWelcome {
-						startup.ShowLoading()
+					if paletteSelection || preview.Route() != tui.RouteWelcome {
+						startup.ShowLoading(preview.Theme())
 						screen = &startup
 					}
 					if handled {
@@ -1378,8 +1386,8 @@ func runTUI(ctx context.Context, runtime commandRuntime, info buildInfo, options
 	defer func() { app.Shutdown() }()
 	app = app.WithViewport(width, height)
 	screen = &app
-	// These keys already changed the preview. Apply them to the real
-	// app before its first paint so a dismissed welcome never flashes back.
+	// Apply the keys accepted by the preview before painting the real
+	// app so a dismissed welcome never flashes back.
 	for _, key := range typed[:previewed] {
 		if app.ShouldQuit() {
 			return launchOutcome
