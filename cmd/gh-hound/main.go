@@ -1322,7 +1322,8 @@ func runTUI(ctx context.Context, runtime commandRuntime, info buildInfo, options
 				app = tui.NewApp(tui.Options{
 					Config: cfg, Keymap: keymap, Palette: options.palette, Build: build,
 					Launch: usecase.LaunchContext{
-						Repo: options.Repo, State: usecase.LaunchStateError, ErrorMessage: errNoGitHubToken.Error(),
+						Repo: options.Repo, State: usecase.LaunchStateError,
+						ErrorKind: usecase.APIErrorAuth, ErrorMessage: errNoGitHubToken.Error(),
 					},
 				})
 				launchOutcome = outcomeError{code: render.ExitError}
@@ -3014,8 +3015,15 @@ func ghAuthToken() string {
 type authTransport struct {
 	base    http.RoundTripper
 	refresh func() string
+
 	mu      sync.Mutex
 	token   string
+	pending *tokenRefresh
+}
+
+type tokenRefresh struct {
+	done  chan struct{}
+	token string
 }
 
 func (t *authTransport) RoundTrip(req *http.Request) (*http.Response, error) {
@@ -3028,14 +3036,18 @@ func (t *authTransport) RoundTrip(req *http.Request) (*http.Response, error) {
 	request := req.Clone(req.Context())
 	request.Header.Set("Authorization", "Bearer "+token)
 	response, err := t.base.RoundTrip(request)
-	if err != nil || response.StatusCode != http.StatusUnauthorized || t.refresh == nil || req.Context().Err() != nil {
+	if err != nil || response.StatusCode != http.StatusUnauthorized || t.refresh == nil {
 		return response, err
 	}
 	if req.Body != nil && req.Body != http.NoBody && req.GetBody == nil {
 		return response, nil
 	}
-	newToken := t.refreshAfterUnauthorized(req.Context(), token)
-	if newToken == "" || req.Context().Err() != nil {
+	newToken, err := t.refreshAfterUnauthorized(req.Context(), token)
+	if err != nil {
+		_ = response.Body.Close()
+		return nil, err
+	}
+	if newToken == "" {
 		return response, nil
 	}
 	retry := req.Clone(req.Context())
@@ -3050,20 +3062,40 @@ func (t *authTransport) RoundTrip(req *http.Request) (*http.Response, error) {
 	return t.base.RoundTrip(retry)
 }
 
-func (t *authTransport) refreshAfterUnauthorized(ctx context.Context, rejected string) string {
+func (t *authTransport) refreshAfterUnauthorized(ctx context.Context, rejected string) (string, error) {
+	if err := ctx.Err(); err != nil {
+		return "", err
+	}
 	t.mu.Lock()
-	defer t.mu.Unlock()
 	if t.token != rejected {
-		return t.token // Another request already refreshed the rejected credential.
+		token := t.token
+		t.mu.Unlock()
+		return token, ctx.Err()
 	}
-	if ctx.Err() != nil {
-		return ""
+	pending := t.pending
+	if pending == nil {
+		pending = &tokenRefresh{done: make(chan struct{})}
+		t.pending = pending
+		// Let gh finish credential rotation even if every waiting request is cancelled.
+		go func() {
+			token := strings.TrimSpace(t.refresh())
+			t.mu.Lock()
+			if token != "" && token != rejected {
+				t.token = token
+				pending.token = token
+			}
+			t.pending = nil
+			close(pending.done)
+			t.mu.Unlock()
+		}()
 	}
-	token := strings.TrimSpace(t.refresh())
-	if token != "" {
-		t.token = token
+	t.mu.Unlock()
+	select {
+	case <-ctx.Done():
+		return "", ctx.Err()
+	case <-pending.done:
+		return pending.token, ctx.Err()
 	}
-	return token
 }
 
 func isGitHubHost(host string) bool {

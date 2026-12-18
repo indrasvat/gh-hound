@@ -10,6 +10,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/indrasvat/gh-hound/internal/adapter/github"
 	"github.com/indrasvat/gh-hound/internal/usecase"
@@ -26,13 +27,16 @@ func TestTUIWithoutGitHubToken(t *testing.T) {
 		Stdin:  strings.NewReader(""),
 		Env:    emptyEnv,
 		Repo:   &cliRepo{},
-	}, buildInfo{}, cliOptions{Repo: "owner/repo"})
+	}, buildInfo{}, cliOptions{})
 	var outcome outcomeError
 	if !errors.As(err, &outcome) || outcome.code != 2 {
 		t.Fatalf("TUI exit=%v, want exit 2", err)
 	}
 	if !strings.Contains(out.String(), "no GitHub token: run gh auth login, or set GH_TOKEN") {
 		t.Fatalf("TUI did not render login guidance:\n%s", out.String())
+	}
+	if strings.Contains(out.String(), "Repository needed") {
+		t.Fatalf("TUI showed repository advice for missing credentials:\n%s", out.String())
 	}
 }
 
@@ -80,11 +84,14 @@ func TestGitHubTokenAfterUnauthorized(t *testing.T) {
 		name       string
 		env        map[string]string
 		accept     string
+		reread     string
 		wantTokens string
 		wantReads  int
 	}{
 		{name: "refresh", accept: "Bearer T2", wantTokens: "Bearer T1,Bearer T2", wantReads: 2},
 		{name: "second 401", wantTokens: "Bearer T1,Bearer T2", wantReads: 2},
+		{name: "same rejected token", reread: "T1", wantTokens: "Bearer T1", wantReads: 2},
+		{name: "refresh fails", reread: " ", wantTokens: "Bearer T1", wantReads: 2},
 		{name: "env token", env: map[string]string{"GH_TOKEN": "env"}, wantTokens: "Bearer env"},
 		{name: "GitHub env token", env: map[string]string{"GITHUB_TOKEN": "env"}, wantTokens: "Bearer env"},
 	} {
@@ -112,6 +119,9 @@ func TestGitHubTokenAfterUnauthorized(t *testing.T) {
 				Repo: &cliRepo{},
 				GHToken: func() string {
 					reads++
+					if reads == 2 && tt.reread != "" {
+						return tt.reread
+					}
 					return fmt.Sprintf("T%d", reads)
 				},
 			}, buildInfo{})
@@ -132,6 +142,50 @@ func TestGitHubTokenAfterUnauthorized(t *testing.T) {
 				t.Fatalf("exit=%d error=%v, want success", code, err)
 			}
 		})
+	}
+}
+
+func TestGitHubTokenRefreshHonorsRequestCancellation(t *testing.T) {
+	started, release := make(chan struct{}), make(chan struct{})
+	defer close(release)
+	transport := &authTransport{
+		token: "T1",
+		base: roundTripFunc(func(req *http.Request) (*http.Response, error) {
+			return &http.Response{StatusCode: http.StatusUnauthorized, Body: http.NoBody}, nil
+		}),
+		refresh: func() string {
+			close(started)
+			<-release
+			return "T2"
+		},
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, "https://api.github.com/user", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	done := make(chan error, 1)
+	go func() {
+		resp, err := transport.RoundTrip(req)
+		if resp != nil {
+			_ = resp.Body.Close()
+		}
+		done <- err
+	}()
+	select {
+	case <-started:
+	case <-time.After(time.Second):
+		t.Fatal("401 did not start a refresh")
+	}
+	cancel()
+	select {
+	case err := <-done:
+		if !errors.Is(err, context.Canceled) {
+			t.Fatalf("RoundTrip error = %v, want context cancellation", err)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("cancelled request stayed blocked behind gh auth token")
 	}
 }
 
