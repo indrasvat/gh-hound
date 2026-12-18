@@ -23,7 +23,7 @@ esac
 
 screen_filter="${SCREEN:-all}"
 case "$screen_filter" in
-  all) screens=(welcome all_green all_green-pace runs runs-filter-input runs-actor runs-actor-error no-runs runs-waiting runs-flaky runs-pace runs-startup runs-never-ran approve-confirm rate_limit_toast detail detail-pending detail-startup detail-never-ran detail-blocked detail-pace detail-pace-thin failure failure-annotations failure-flaky watch watch-done watch-pace watch-board watch-board-startup watch-board-pace log log-compact log-compact-search dispatch dispatch-picker workflows diff diff-inconclusive flakes flakes-clean queue palette help approvals runs-loading detail-loading failure-loading log-progress rerun-confirm caches caches-pressure caches-empty) ;;
+  all) screens=(welcome all_green all_green-pace runs runs-filter-input runs-actor runs-actor-error no-runs runs-waiting runs-flaky runs-pace runs-startup runs-cached-launch runs-never-ran approve-confirm rate_limit_toast detail detail-pending detail-startup detail-never-ran detail-blocked detail-pace detail-pace-thin failure failure-annotations failure-flaky watch watch-done watch-pace watch-board watch-board-startup watch-board-pace log log-compact log-compact-search dispatch dispatch-picker workflows diff diff-inconclusive flakes flakes-clean queue palette help approvals runs-loading detail-loading failure-loading log-progress rerun-confirm caches caches-pressure caches-empty) ;;
   overlays) screens=(dispatch palette help) ;;
   *) screens=("$screen_filter") ;;
 esac
@@ -52,6 +52,10 @@ export COLORTERM=truecolor
 export CLICOLOR_FORCE=1
 unset NO_COLOR
 sleep 0.25
+if [ "$screen" = runs-cached-launch ]; then
+  export HOUND_WELCOME=false
+  exec "$abs_bin" __vqa-tui --scenario actors --cached-launch --latency 5s
+fi
 printf '\\033[?25l\\033[2J\\033[H'
 "$abs_bin" __screen --screen "$screen" --width "$cols" --height "$rows"
 sleep 30

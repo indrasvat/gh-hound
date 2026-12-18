@@ -4,12 +4,14 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"log/slog"
 	"net/http"
 	"net/url"
 	"path"
+	"reflect"
 	"strconv"
 	"strings"
 	"sync"
@@ -22,15 +24,19 @@ import (
 const APIVersion = "2026-03-10"
 
 type Client struct {
-	baseURL string
-	http    *http.Client
-	cache   *Cache
-	queue   *Queue
-	trace   traceOptions
-	metaMu  sync.RWMutex
-	meta    map[string]usecase.RequestMeta
-	logMu   sync.RWMutex
-	logMeta map[int64]usecase.LogRefetchNotice
+	baseURL          string
+	http             *http.Client
+	cache            *Cache
+	queue            *Queue
+	disk             diskCache
+	cacheScope       func() string
+	finishedAttempts sync.Map
+	finishedJobs     sync.Map
+	trace            traceOptions
+	metaMu           sync.RWMutex
+	meta             map[string]usecase.RequestMeta
+	logMu            sync.RWMutex
+	logMeta          map[int64]usecase.LogRefetchNotice
 }
 
 func NewClient(baseURL string, httpClient *http.Client) *Client {
@@ -38,8 +44,11 @@ func NewClient(baseURL string, httpClient *http.Client) *Client {
 }
 
 type ClientOptions struct {
-	TraceHTTP bool
-	Logger    *slog.Logger
+	TraceHTTP     bool
+	Logger        *slog.Logger
+	CacheDir      string
+	CacheScope    func() string
+	CacheMaxBytes int64
 }
 
 type traceOptions struct {
@@ -56,17 +65,28 @@ func NewClientWithOptions(baseURL string, httpClient *http.Client, options Clien
 		logger = slog.Default()
 	}
 	return &Client{
-		baseURL: strings.TrimRight(baseURL, "/"),
-		http:    httpClient,
-		cache:   NewCache(),
-		queue:   NewQueue(),
-		trace:   traceOptions{enabled: options.TraceHTTP, logger: logger},
-		meta:    map[string]usecase.RequestMeta{},
-		logMeta: map[int64]usecase.LogRefetchNotice{},
+		baseURL:    strings.TrimRight(baseURL, "/"),
+		http:       withAPIRateLimit(httpClient, baseURL),
+		cache:      NewCache(),
+		queue:      NewQueue(),
+		disk:       newDiskCache(options.CacheDir, APIVersion, options.CacheMaxBytes),
+		cacheScope: options.CacheScope,
+		trace:      traceOptions{enabled: options.TraceHTTP, logger: logger},
+		meta:       map[string]usecase.RequestMeta{},
+		logMeta:    map[int64]usecase.LogRefetchNotice{},
 	}
 }
 
 func (c *Client) ListRuns(ctx context.Context, filter usecase.RunFilter) ([]model.Run, error) {
+	resource := resourcePath(filter.Repo, "actions/runs")
+	var decoded runsResponse
+	if err := c.getDiskJSON(ctx, resource, runQuery(filter), &decoded, revalidateResponse); err != nil {
+		return nil, err
+	}
+	return c.observeRuns(filter.Repo, decoded.WorkflowRuns)
+}
+
+func runQuery(filter usecase.RunFilter) url.Values {
 	values := url.Values{}
 	if filter.Branch != "" {
 		values.Set("branch", filter.Branch)
@@ -93,11 +113,7 @@ func (c *Client) ListRuns(ctx context.Context, filter usecase.RunFilter) ([]mode
 		values.Set("created", created)
 	}
 
-	var decoded runsResponse
-	if err := c.getJSON(ctx, resourcePath(filter.Repo, "actions/runs"), values, &decoded); err != nil {
-		return nil, err
-	}
-	return mapRuns(decoded.WorkflowRuns)
+	return values
 }
 
 // createdQualifier renders the runs-list `created` search qualifier:
@@ -120,30 +136,35 @@ func createdQualifier(filter usecase.RunFilter) string {
 
 func (c *Client) GetRun(ctx context.Context, repo string, runID int64) (model.Run, error) {
 	var dto runDTO
-	if err := c.getJSON(ctx, resourcePath(repo, "actions/runs/"+strconv.FormatInt(runID, 10)), nil, &dto); err != nil {
+	if err := c.getDiskJSON(ctx, resourcePath(repo, "actions/runs/"+strconv.FormatInt(runID, 10)), nil, &dto, revalidateResponse); err != nil {
 		return model.Run{}, err
 	}
 	run, err := mapRun(dto)
 	if err != nil {
 		return model.Run{}, err
 	}
+	c.observeRun(repo, run)
 	return run, nil
 }
 
 func (c *Client) ListJobs(ctx context.Context, repo string, runID int64) ([]model.Job, error) {
-	resource := resourcePath(repo, "actions/runs/"+strconv.FormatInt(runID, 10)+"/jobs")
-	return c.listJobsPaginated(ctx, resource, url.Values{"filter": []string{"latest"}})
+	resource := runResource(repo, runID) + "/jobs"
+	return c.listJobsPaginated(ctx, repo, resource, url.Values{"filter": []string{"latest"}}, nil)
 }
 
 func (c *Client) GetJob(ctx context.Context, repo string, jobID int64) (model.Job, error) {
 	var dto jobDTO
-	if err := c.getJSON(ctx, resourcePath(repo, "actions/jobs/"+strconv.FormatInt(jobID, 10)), nil, &dto); err != nil {
+	resource := resourcePath(repo, "actions/jobs/"+strconv.FormatInt(jobID, 10))
+	if err := c.getDiskJSON(ctx, resource, nil, &dto, func() diskMode {
+		return immutableWhen(dto.Status == model.StatusCompleted)
+	}); err != nil {
 		return model.Job{}, err
 	}
 	job, err := mapJob(dto)
 	if err != nil {
 		return model.Job{}, err
 	}
+	c.observeJobs(repo, []model.Job{job})
 	return job, nil
 }
 
@@ -196,7 +217,12 @@ func (c *Client) ListAnnotations(ctx context.Context, repo string, job model.Job
 	for page := 1; ; page++ {
 		var batch []annotationDTO
 		query := url.Values{"per_page": {strconv.Itoa(annotationsPerPage)}, "page": {strconv.Itoa(page)}}
-		if err := c.getJSON(ctx, resourcePath(repo, "check-runs/"+checkID+"/annotations"), query, &batch); err != nil {
+		resource := resourcePath(repo, "check-runs/"+checkID+"/annotations")
+		var policy func() diskMode
+		if job.Status == model.StatusCompleted {
+			policy = func() diskMode { return diskImmutable }
+		}
+		if err := c.getDiskJSON(ctx, resource, query, &batch, policy); err != nil {
 			return nil, err
 		}
 		if page > maxAnnotationPages && len(batch) > 0 {
@@ -262,86 +288,189 @@ func (c *Client) getJSON(ctx context.Context, resource string, query url.Values,
 }
 
 func (c *Client) getJSONWithResponse(ctx context.Context, resource string, query url.Values, out any, inspect func(*http.Response)) error {
-	var body []byte
-	err := c.queue.Do(ctx, func(ctx context.Context) error {
+	return c.getJSONCached(ctx, resource, query, out, inspect, nil)
+}
+
+func (c *Client) getDiskJSON(ctx context.Context, resource string, query url.Values, out any, policy func() diskMode) error {
+	return c.getJSONCached(ctx, resource, query, out, nil, policy)
+}
+
+func (c *Client) getJSONCached(ctx context.Context, resource string, query url.Values, out any, inspect func(*http.Response), policy func() diskMode) error {
+	return c.queue.Do(ctx, func(ctx context.Context) error {
 		start := time.Now()
-		reqURL := c.baseURL + resource
-		if len(query) > 0 {
-			reqURL += "?" + query.Encode()
+		reqURL := c.requestURL(resource, query)
+		scope := c.currentCacheScope()
+		key := cacheKey(scope, reqURL)
+		cached, ok := c.cache.load(key)
+		fromDisk := false
+		if !ok && policy != nil {
+			cached, ok = c.disk.load(key)
+			fromDisk = ok
 		}
-		req, err := http.NewRequestWithContext(ctx, http.MethodGet, reqURL, nil)
+		decode := func(entry cacheEntry) error {
+			if err := decodeResponse(entry.body, out); err != nil {
+				return fmt.Errorf("decode github response %s: %w", resource, err)
+			}
+			return nil
+		}
+		if ok && (bytes.Equal(bytes.TrimSpace(cached.body), []byte("null")) || decode(cached) != nil) {
+			c.cache.remove(key)
+			if policy != nil {
+				c.disk.remove(key)
+			}
+			cached, ok, fromDisk = cacheEntry{}, false, false
+		}
+		if ok && cached.immutable {
+			kind := "memory"
+			if fromDisk {
+				kind = "disk"
+			}
+			c.traceCacheHit(ctx, resource, start, kind)
+			return nil
+		}
+		reqContext := context.WithValue(ctx, requestCacheScopeKey{}, scope)
+		req, err := http.NewRequestWithContext(reqContext, http.MethodGet, reqURL, nil)
 		if err != nil {
 			return err
 		}
 		req.Header.Set("Accept", "application/vnd.github+json")
 		req.Header.Set("X-GitHub-Api-Version", APIVersion)
-		ifNoneMatch := ""
-		if etag, ok := c.cache.ETag(reqURL); ok {
-			req.Header.Set("If-None-Match", etag)
-			ifNoneMatch = etag
+		if cached.etag != "" {
+			req.Header.Set("If-None-Match", cached.etag)
+		}
+		if cached.lastModified != "" {
+			req.Header.Set("If-Modified-Since", cached.lastModified)
+		}
+		trace := traceRecord{
+			Method: req.Method, Resource: resource,
+			IfNoneMatch: cached.etag, IfModifiedSince: cached.lastModified,
 		}
 		resp, err := c.http.Do(req)
+		trace.Duration = time.Since(start)
 		if err != nil {
-			c.traceHTTP(ctx, traceRecord{Method: req.Method, Resource: resource, Duration: time.Since(start), IfNoneMatch: ifNoneMatch, Err: err.Error()})
+			if limit, ok := errors.AsType[usecase.APIError](err); ok {
+				return limit
+			}
+			trace.Err = err.Error()
+			c.traceHTTP(ctx, trace)
 			return usecase.APIError{Kind: usecase.APIErrorNetwork, Method: req.Method, Resource: resource, Message: err.Error()}
 		}
 		defer func() {
 			_ = resp.Body.Close()
 		}()
-		if resp.StatusCode == http.StatusNotModified {
-			if inspect != nil {
-				inspect(resp)
-			}
-			c.traceHTTP(ctx, traceRecord{Method: req.Method, Resource: resource, Status: resp.StatusCode, Duration: time.Since(start), IfNoneMatch: ifNoneMatch, RateRemaining: resp.Header.Get("X-RateLimit-Remaining"), RateLimit: resp.Header.Get("X-RateLimit-Limit"), Cache: "hit"})
-			cached, ok := c.cache.Body(reqURL)
-			if !ok {
-				return fmt.Errorf("not modified without cached body for %s", reqURL)
-			}
-			body = cached
-			return nil
-		}
-		if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-			if inspect != nil {
-				inspect(resp)
-			}
-			c.traceHTTP(ctx, traceRecord{Method: req.Method, Resource: resource, Status: resp.StatusCode, Duration: time.Since(start), IfNoneMatch: ifNoneMatch, RateRemaining: resp.Header.Get("X-RateLimit-Remaining"), RateLimit: resp.Header.Get("X-RateLimit-Limit"), Cache: "miss"})
-			limited, _ := io.ReadAll(io.LimitReader(resp.Body, 2048))
-			return mapReadHTTPError(req.Method, resource, resp.StatusCode, resp.Header, bytes.TrimSpace(limited))
+		trace.Status = resp.StatusCode
+		trace.ETag = resp.Header.Get("ETag")
+		trace.LastModified = resp.Header.Get("Last-Modified")
+		trace.RateRemaining = resp.Header.Get("X-RateLimit-Remaining")
+		trace.RateLimit = resp.Header.Get("X-RateLimit-Limit")
+		trace.RateUsed = resp.Header.Get("X-RateLimit-Used")
+		trace.RateReset = resp.Header.Get("X-RateLimit-Reset")
+		trace.Cache = "miss"
+		defer func() {
+			trace.Duration = time.Since(start)
+			c.traceHTTP(ctx, trace)
+		}()
+		if resp.StatusCode == http.StatusNotModified && resp.Header.Get("Link") == "" && cached.link != "" {
+			resp.Header.Set("Link", cached.link)
 		}
 		if inspect != nil {
 			inspect(resp)
 		}
-		body, err = io.ReadAll(resp.Body)
+		sameScope := c.currentCacheScope() == scope
+		if resp.StatusCode == http.StatusNotModified {
+			if !ok || !sameScope {
+				return fmt.Errorf("not modified without cached body for %s", resource)
+			}
+			trace.Cache = "hit"
+			if fromDisk {
+				trace.Cache = "disk"
+			}
+			if policy != nil && policy() == diskImmutable {
+				cached.immutable = true
+				c.disk.store(key, cached)
+			}
+			c.cache.store(key, cached)
+			return nil
+		}
+		if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+			limited, _ := io.ReadAll(io.LimitReader(resp.Body, 2048))
+			return mapReadHTTPError(req.Method, resource, resp.StatusCode, resp.Header, bytes.TrimSpace(limited))
+		}
+		body, err := io.ReadAll(resp.Body)
 		if err != nil {
 			return err
 		}
-		etag := resp.Header.Get("ETag")
-		c.traceHTTP(ctx, traceRecord{Method: req.Method, Resource: resource, Status: resp.StatusCode, Duration: time.Since(start), IfNoneMatch: ifNoneMatch, ETag: etag, RateRemaining: resp.Header.Get("X-RateLimit-Remaining"), RateLimit: resp.Header.Get("X-RateLimit-Limit"), Cache: "miss"})
-		if etag != "" {
-			c.cache.Store(reqURL, etag, body)
+		entry := cacheEntry{
+			etag: trace.ETag, lastModified: trace.LastModified, link: resp.Header.Get("Link"), body: body,
 		}
+		if err := decode(entry); err != nil {
+			return err
+		}
+		if !sameScope {
+			// The transport may have retried a 401 with a newly resolved
+			// credential. Its response cannot populate the earlier scope.
+			return nil
+		}
+		if policy != nil {
+			mode := policy()
+			entry.immutable = mode == diskImmutable
+			if mode != diskNone {
+				c.disk.store(key, entry)
+			}
+		}
+		c.cache.store(key, entry)
 		return nil
 	})
-	if err != nil {
+}
+
+// A cached body may have been decoded before a conditional request. A
+// replacement 200 must replace the whole value, including omitted fields.
+func decodeResponse(body []byte, out any) error {
+	value := reflect.ValueOf(out)
+	if value.Kind() != reflect.Pointer || value.IsNil() {
+		return json.Unmarshal(body, out)
+	}
+	fresh := reflect.New(value.Type().Elem())
+	if err := json.Unmarshal(body, fresh.Interface()); err != nil {
 		return err
 	}
-	if err := json.Unmarshal(body, out); err != nil {
-		return fmt.Errorf("decode github response %s: %w", resource, err)
-	}
+	value.Elem().Set(fresh.Elem())
 	return nil
 }
 
+func (c *Client) requestURL(resource string, query url.Values) string {
+	if len(query) == 0 {
+		return c.baseURL + resource
+	}
+	return c.baseURL + resource + "?" + query.Encode()
+}
+
+func (c *Client) traceDiskHit(ctx context.Context, resource string, start time.Time) {
+	c.traceCacheHit(ctx, resource, start, "disk")
+}
+
+func (c *Client) traceCacheHit(ctx context.Context, resource string, start time.Time, kind string) {
+	if c.trace.enabled {
+		c.trace.logger.DebugContext(ctx, "github_cache", "method", http.MethodGet, "resource", resource,
+			"duration_ms", time.Since(start).Milliseconds(), "cache", kind)
+	}
+}
+
 type traceRecord struct {
-	Method        string
-	Resource      string
-	Status        int
-	Duration      time.Duration
-	ETag          string
-	IfNoneMatch   string
-	RateRemaining string
-	RateLimit     string
-	Cache         string
-	Err           string
+	Method          string
+	Resource        string
+	Status          int
+	Duration        time.Duration
+	ETag            string
+	IfNoneMatch     string
+	LastModified    string
+	IfModifiedSince string
+	RateRemaining   string
+	RateLimit       string
+	RateUsed        string
+	RateReset       string
+	Cache           string
+	Err             string
 }
 
 func (c *Client) traceHTTP(ctx context.Context, record traceRecord) {
@@ -365,8 +494,23 @@ func (c *Client) traceHTTP(ctx context.Context, record traceRecord) {
 	if record.IfNoneMatch != "" {
 		attrs = append(attrs, slog.String("if_none_match", record.IfNoneMatch))
 	}
+	if record.LastModified != "" {
+		attrs = append(attrs, slog.String("last_modified", record.LastModified))
+	}
+	if record.IfModifiedSince != "" {
+		attrs = append(attrs, slog.String("if_modified_since", record.IfModifiedSince))
+	}
 	if record.RateRemaining != "" {
 		attrs = append(attrs, slog.String("rate_remaining", record.RateRemaining))
+	}
+	if record.RateLimit != "" {
+		attrs = append(attrs, slog.String("rate_limit", record.RateLimit))
+	}
+	if record.RateUsed != "" {
+		attrs = append(attrs, slog.String("rate_used", record.RateUsed))
+	}
+	if record.RateReset != "" {
+		attrs = append(attrs, slog.String("rate_reset", record.RateReset))
 	}
 	if record.Cache != "" {
 		attrs = append(attrs, slog.String("cache", record.Cache))
@@ -405,7 +549,7 @@ func mapReadHTTPError(method, resource string, status int, header http.Header, p
 	case http.StatusUnauthorized:
 		kind = usecase.APIErrorAuth
 	case http.StatusForbidden:
-		if header.Get("X-RateLimit-Remaining") == "0" {
+		if header.Get("X-RateLimit-Remaining") == "0" || header.Get("Retry-After") != "" || secondaryLimitMessage(decodeErrorMessage(payload)) {
 			kind = usecase.APIErrorRateLimit
 		} else {
 			kind = usecase.APIErrorPermission
@@ -467,48 +611,55 @@ type Cache struct {
 }
 
 type cacheEntry struct {
-	etag string
-	body []byte
+	etag         string
+	lastModified string
+	link         string
+	body         []byte
+	immutable    bool
 }
 
 func NewCache() *Cache {
 	return &Cache{entries: map[string]cacheEntry{}}
 }
 
-func (c *Cache) ETag(key string) (string, bool) {
+func (c *Cache) load(key string) (cacheEntry, bool) {
 	c.mu.RLock()
 	defer c.mu.RUnlock()
 	entry, ok := c.entries[key]
-	return entry.etag, ok
+	return entry, ok
 }
 
-func (c *Cache) Body(key string) ([]byte, bool) {
-	c.mu.RLock()
-	defer c.mu.RUnlock()
-	entry, ok := c.entries[key]
-	if !ok {
-		return nil, false
-	}
-	return append([]byte(nil), entry.body...), true
-}
-
-func (c *Cache) Store(key, etag string, body []byte) {
+func (c *Cache) store(key string, entry cacheEntry) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	c.entries[key] = cacheEntry{etag: etag, body: append([]byte(nil), body...)}
+	if !entry.immutable && entry.etag == "" && entry.lastModified == "" {
+		delete(c.entries, key)
+		return
+	}
+	c.entries[key] = entry
+}
+
+func (c *Cache) remove(key string) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	delete(c.entries, key)
 }
 
 type Queue struct {
-	mu sync.Mutex
+	slot chan struct{}
 }
 
 func NewQueue() *Queue {
-	return &Queue{}
+	return &Queue{slot: make(chan struct{}, 1)}
 }
 
 func (q *Queue) Do(ctx context.Context, fn func(context.Context) error) error {
-	q.mu.Lock()
-	defer q.mu.Unlock()
+	select {
+	case q.slot <- struct{}{}:
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+	defer func() { <-q.slot }()
 	if err := ctx.Err(); err != nil {
 		return err
 	}

@@ -20,6 +20,17 @@ type PaceJobLister interface {
 	ListJobs(ctx context.Context, repo string, runID int64) ([]model.Job, error)
 }
 
+type CompletedAttemptJobLister interface {
+	ListCompletedJobsForAttempt(context.Context, string, int64, int) ([]model.Job, error)
+}
+
+func CompletedAttemptJobs(ctx context.Context, lister PaceJobLister, repo string, runID int64, attempt int) ([]model.Job, error) {
+	if pinned, ok := lister.(CompletedAttemptJobLister); ok && attempt > 0 {
+		return pinned.ListCompletedJobsForAttempt(ctx, repo, runID, attempt)
+	}
+	return lister.ListJobs(ctx, repo, runID)
+}
+
 // PaceJobBaseline is the green jobs and steps of a run baseline's runs,
 // keyed by job name and by job name plus normalised step name.
 type PaceJobBaseline struct {
@@ -45,7 +56,8 @@ func (s PaceService) JobBaseline(ctx context.Context, repo string, b PaceBaselin
 		if sample.RunID == exclude {
 			continue
 		}
-		jobs, err := s.Jobs.ListJobs(ctx, repo, sample.RunID)
+		// The Pace baseline only samples successful first attempts.
+		jobs, err := CompletedAttemptJobs(ctx, s.Jobs, repo, sample.RunID, 1)
 		if err != nil {
 			return PaceJobBaseline{}, err
 		}

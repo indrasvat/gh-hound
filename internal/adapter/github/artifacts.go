@@ -156,21 +156,40 @@ func (c *Client) fetchArtifactStream(ctx context.Context, rawURL string) (io.Rea
 
 func (c *Client) GetRunAttempt(ctx context.Context, repo string, runID int64, attempt int) (model.Run, error) {
 	var dto runDTO
-	resource := resourcePath(repo, "actions/runs/"+strconv.FormatInt(runID, 10)+"/attempts/"+strconv.Itoa(attempt))
-	if err := c.getJSON(ctx, resource, nil, &dto); err != nil {
+	resource := attemptResource(repo, runID, attempt)
+	if err := c.getDiskJSON(ctx, resource, nil, &dto, func() diskMode {
+		if dto.Status == model.StatusCompleted {
+			return diskImmutable
+		}
+		return diskRevalidate
+	}); err != nil {
 		return model.Run{}, err
 	}
-	return mapRun(dto)
+	run, err := mapRun(dto)
+	if err == nil {
+		c.observeRun(repo, run)
+	}
+	return run, err
 }
 
 func (c *Client) ListJobsForAttempt(ctx context.Context, repo string, runID int64, attempt int) ([]model.Job, error) {
-	resource := resourcePath(repo, "actions/runs/"+strconv.FormatInt(runID, 10)+"/attempts/"+strconv.Itoa(attempt)+"/jobs")
-	return c.listJobsPaginated(ctx, resource, nil)
+	run := attemptResource(repo, runID, attempt)
+	return c.listJobsPaginated(ctx, repo, run+"/jobs", nil, func() diskMode {
+		_, done := c.finishedAttempts.Load(run)
+		return immutableWhen(done)
+	})
+}
+
+// ListCompletedJobsForAttempt reads a pinned attempt the caller knows is
+// complete, even when it was discovered through a cached Pace baseline.
+func (c *Client) ListCompletedJobsForAttempt(ctx context.Context, repo string, runID int64, attempt int) ([]model.Job, error) {
+	c.finishedAttempts.Store(attemptResource(repo, runID, attempt), true)
+	return c.ListJobsForAttempt(ctx, repo, runID, attempt)
 }
 
 // listJobsPaginated walks every page so large matrix runs cannot hide
 // failing jobs past page one.
-func (c *Client) listJobsPaginated(ctx context.Context, resource string, base url.Values) ([]model.Job, error) {
+func (c *Client) listJobsPaginated(ctx context.Context, repo, resource string, base url.Values, policy func() diskMode) ([]model.Job, error) {
 	var jobs []model.Job
 	for page := 1; ; page++ {
 		values := url.Values{}
@@ -178,13 +197,14 @@ func (c *Client) listJobsPaginated(ctx context.Context, resource string, base ur
 		values.Set("per_page", "100")
 		values.Set("page", strconv.Itoa(page))
 		var decoded jobsResponse
-		if err := c.getJSON(ctx, resource, values, &decoded); err != nil {
+		if err := c.getDiskJSON(ctx, resource, values, &decoded, policy); err != nil {
 			return nil, err
 		}
 		mapped, err := mapJobs(decoded.Jobs)
 		if err != nil {
 			return nil, err
 		}
+		c.observeJobs(repo, mapped)
 		jobs = append(jobs, mapped...)
 		if len(decoded.Jobs) == 0 || (decoded.TotalCount > 0 && len(jobs) >= decoded.TotalCount) {
 			return jobs, nil

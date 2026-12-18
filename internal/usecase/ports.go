@@ -104,6 +104,10 @@ type GitHubDiagnostics interface {
 	LastRequestMeta(resource string) (RequestMeta, bool)
 }
 
+type CachedRunLister interface {
+	CachedRuns(context.Context, RunFilter) ([]model.Run, bool)
+}
+
 type GitHubLogDiagnostics interface {
 	LastLogRefetch(jobID int64) (LogRefetchNotice, bool)
 }

@@ -38,11 +38,12 @@ const (
 )
 
 type LaunchRequest struct {
-	Repo    string
-	Branch  string
-	All     bool
-	Route   LaunchRoute
-	PerPage int
+	Repo         string
+	Branch       string
+	All          bool
+	Route        LaunchRoute
+	PerPage      int
+	PreferCached bool
 	// Actor is a validated actor filter (a login or MeActor) from
 	// --actor / HOUND_ACTOR; every launch listing honours it.
 	Actor string
@@ -87,6 +88,7 @@ type LaunchContext struct {
 	PerPage      int
 	Page         int
 	HasMore      bool
+	Cached       bool
 	Runs         []model.Run
 	BranchRuns   []model.Run
 	RepoRuns     []model.Run
@@ -187,7 +189,16 @@ func (s LaunchService) Resolve(ctx context.Context, request LaunchRequest) Launc
 	if result.Scope == LaunchScopeBranch {
 		filter.Branch = result.Branch
 	}
-	runs, err := s.GitHub.ListRuns(ctx, filter)
+	var runs []model.Run
+	var err error
+	cache, hasCache := s.GitHub.(CachedRunLister)
+	if request.PreferCached && hasCache && request.Route != LaunchRouteWatch && !cfg.AutoWatch {
+		runs, result.Cached = cache.CachedRuns(ctx, filter)
+		result.Cached = result.Cached && len(KeepActorRuns(runs, actor)) > 0
+	}
+	if !result.Cached {
+		runs, err = s.GitHub.ListRuns(ctx, filter)
+	}
 	if err != nil {
 		result.State = LaunchStateError
 		result.ErrorMessage = launchErrorMessage(err)
@@ -222,8 +233,14 @@ func (s LaunchService) Resolve(ctx context.Context, request LaunchRequest) Launc
 		runs = KeepActorRuns(runs, actor)
 		result.RepoRuns = runs
 	} else if result.Scope == LaunchScopeBranch {
-		result.RepoRuns = s.sniffRepoRuns(ctx, result.Repo, perPage, actor)
-		if notice := repoActivityNotice(result.Branch, runs, result.RepoRuns); notice != "" {
+		if result.Cached {
+			repoFilter := RunFilter{Repo: result.Repo, PerPage: perPage, Page: result.Page, Actor: actor}
+			repoRows, _ := cache.CachedRuns(ctx, repoFilter)
+			result.RepoRuns = KeepActorRuns(repoRows, actor)
+		} else {
+			result.RepoRuns = s.sniffRepoRuns(ctx, result.Repo, perPage, actor)
+		}
+		if notice := RepoActivityNotice(result.Branch, runs, result.RepoRuns); notice != "" {
 			result.Notice = notice
 		}
 	} else {
@@ -377,7 +394,7 @@ func hasInProgress(runs []model.Run) bool {
 	return false
 }
 
-func repoActivityNotice(branch string, branchRuns []model.Run, repoRuns []model.Run) string {
+func RepoActivityNotice(branch string, branchRuns []model.Run, repoRuns []model.Run) string {
 	if len(repoRuns) == 0 {
 		return ""
 	}

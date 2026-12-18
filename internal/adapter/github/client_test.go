@@ -164,15 +164,22 @@ func TestETagCacheReusesBodyOnNotModified(t *testing.T) {
 
 func TestTraceHTTPLogsRequestMetadataWithoutSecrets(t *testing.T) {
 	var calls atomic.Int64
+	const modified = "Wed, 25 Oct 2023 19:17:59 GMT"
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("X-RateLimit-Limit", "5000")
+		w.Header().Set("X-RateLimit-Remaining", "4999")
+		w.Header().Set("X-RateLimit-Used", "1")
+		w.Header().Set("X-RateLimit-Reset", "1800000000")
 		calls.Add(1)
 		if calls.Load() == 1 {
 			w.Header().Set("ETag", `"runs-v1"`)
-			w.Header().Set("X-RateLimit-Remaining", "4999")
+			w.Header().Set("Last-Modified", modified)
 			writeJSON(w, runsFixture)
 			return
 		}
-		w.Header().Set("X-RateLimit-Remaining", "4998")
+		if got := r.Header.Get("If-Modified-Since"); got != modified {
+			t.Errorf("If-Modified-Since = %q, want %q", got, modified)
+		}
 		w.WriteHeader(http.StatusNotModified)
 	}))
 	defer server.Close()
@@ -207,6 +214,14 @@ func TestTraceHTTPLogsRequestMetadataWithoutSecrets(t *testing.T) {
 	}
 	if second["status"].(float64) != http.StatusNotModified || second["cache"].(string) != "hit" || second["if_none_match"].(string) != `"runs-v1"` {
 		t.Fatalf("unexpected second trace: %#v", second)
+	}
+	if first["last_modified"] != modified || second["if_modified_since"] != modified {
+		t.Fatalf("trace missing Last-Modified validator: %#v / %#v", first, second)
+	}
+	for key, want := range map[string]string{"rate_limit": "5000", "rate_remaining": "4999", "rate_used": "1", "rate_reset": "1800000000"} {
+		if first[key] != want || second[key] != want {
+			t.Errorf("%s = %v / %v, want %q on both responses", key, first[key], second[key], want)
+		}
 	}
 	if strings.Contains(log.String(), "Authorization") || strings.Contains(log.String(), "token") {
 		t.Fatalf("trace leaked credentials:\n%s", log.String())

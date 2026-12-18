@@ -45,10 +45,10 @@ func (c *Client) ListWorkflowRuns(ctx context.Context, repo, workflow string, fi
 	}
 	var decoded runsResponse
 	resource := resourcePath(repo, "actions/workflows/"+url.PathEscape(workflow)+"/runs")
-	if err := c.getJSON(ctx, resource, values, &decoded); err != nil {
+	if err := c.getDiskJSON(ctx, resource, values, &decoded, revalidateResponse); err != nil {
 		return nil, err
 	}
-	return mapRuns(decoded.WorkflowRuns)
+	return c.observeRuns(repo, decoded.WorkflowRuns)
 }
 
 type compareResponse struct {

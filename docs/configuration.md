@@ -16,6 +16,8 @@ default_scope = "branch" # branch | repo
 auto_watch = false
 per_page = 30
 triage_limit = 5        # red runs triaged per structured runs listing (0-100)
+cache = true            # persist completed evidence and response validators
+cache_max_bytes = 268435456 # 256 MiB across cached GitHub responses
 diff_max_pages = 10     # history pages (x100 runs) the diff scan may walk
 watch_group_max = 10    # runs one hunt board watches (1-50)
 flake_window = 50       # recent runs the flake scan reads per workflow+branch
@@ -30,6 +32,10 @@ poll_max_ms = 30000     # slowest live poll (1-3600000)
 ```
 
 `triage_limit` sets how many of the newest red runs in a structured listing get jobs, logs, and annotations. Runs already classified as `never_ran` from their run fields use no slot. `runs --triage N` overrides `HOUND_TRIAGE_LIMIT` and the config file. When set, the environment variable must parse as an integer. Use `0` for a listing with no failure detail requests. `runs --run <id>` still inspects the full run.
+
+`cache` enables reuse across launches. Completed attempts and their finished jobs, logs, and annotations can be served directly. Run lists and latest-attempt lookups use conditional revalidation, so a rerun can replace the previous attempt. The TUI can paint a cached runs view while this refresh runs in the background.
+
+The cache uses `HOUND_CACHE_DIR` when set. Otherwise it stores data under `$XDG_CACHE_HOME/gh-hound`, `%LOCALAPPDATA%\gh-hound` on Windows, or `~/.cache/gh-hound`. Set `cache = false`, `HOUND_CACHE=off`, or `cache_max_bytes = 0` to disable disk reads and writes. When `cache_max_bytes` is exceeded, the cache evicts responses in order of when they were last written. The cache separates responses read with different credentials.
 
 `diff_max_pages` bounds the regression scan behind `gh hound diff` and the TUI trail screen: at most `diff_max_pages` pages of 100 runs are read before the hound declares the trail cold (an `inconclusive` verdict, never a hang). Accepted range 1-100.
 
@@ -83,6 +89,9 @@ The failure excerpt and finished watch hide runner timestamps by default. Press 
 | `HOUND_BRANCH` | Branch/ref override |
 | `HOUND_STATUS` | Runs filter, such as `failure` or `in_progress` |
 | `HOUND_TRIAGE_LIMIT` | Red runs triaged per structured listing (default 5); `runs --triage` wins |
+| `HOUND_CACHE` | On-disk response cache, `on` or `off` (default on) |
+| `HOUND_CACHE_DIR` | Directory for cached GitHub responses |
+| `HOUND_CACHE_MAX_BYTES` | Maximum total cache size in bytes (default 268435456) |
 | `HOUND_ACTOR` | Runs started by a login, or `@me` for the authenticated user; `--actor` wins, and `--run` ignores it |
 | `HOUND_ALL` | Show all branches when true |
 | `HOUND_DIFF_MAX_PAGES` | Page budget for the `diff` regression scan (default 10) |

@@ -145,6 +145,33 @@ func TestGitHubTokenAfterUnauthorized(t *testing.T) {
 	}
 }
 
+func TestGitHubTokenRefreshDropsPreviousCredentialValidators(t *testing.T) {
+	transport := &authTransport{
+		token:   "T1",
+		refresh: func() string { return "T2" },
+		base: roundTripFunc(func(req *http.Request) (*http.Response, error) {
+			if req.Header.Get("Authorization") == "Bearer T1" {
+				return &http.Response{StatusCode: http.StatusUnauthorized, Body: http.NoBody}, nil
+			}
+			if req.Header.Get("If-None-Match") != "" || req.Header.Get("If-Modified-Since") != "" {
+				t.Error("refreshed token reused validators from the previous credential")
+			}
+			return &http.Response{StatusCode: http.StatusOK, Body: http.NoBody}, nil
+		}),
+	}
+	req, err := http.NewRequest(http.MethodGet, "https://api.github.com/repos/example/actions/runs", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	req.Header.Set("If-None-Match", `"old"`)
+	req.Header.Set("If-Modified-Since", "Wed, 25 Oct 2023 19:17:59 GMT")
+	resp, err := transport.RoundTrip(req)
+	if err != nil || resp.StatusCode != http.StatusOK {
+		t.Fatalf("response = %+v, error = %v", resp, err)
+	}
+	_ = resp.Body.Close()
+}
+
 func TestGitHubTokenRefreshHonorsRequestCancellation(t *testing.T) {
 	started, release := make(chan struct{}), make(chan struct{})
 	defer close(release)

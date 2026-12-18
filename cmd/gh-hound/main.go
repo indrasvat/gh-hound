@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"cmp"
 	"context"
+	"crypto/sha256"
 	"errors"
 	"fmt"
 	"io"
@@ -403,6 +404,7 @@ func newInteractCommand(stdout io.Writer) *cobra.Command {
 func newVQATUICommand(runtime commandRuntime, info buildInfo) *cobra.Command {
 	var scenario, actor, configHome, branch string
 	var latency time.Duration
+	var cachedLaunch bool
 	cmd := &cobra.Command{
 		Use:    "__vqa-tui",
 		Hidden: true,
@@ -423,8 +425,8 @@ func newVQATUICommand(runtime commandRuntime, info buildInfo) *cobra.Command {
 			runtime.Env = fixtureConfigEnv(runtime.Env, configHome)
 			adapter := fake.New(fake.Scenario(scenario))
 			runtime.GitHub = adapter
-			if latency > 0 {
-				runtime.GitHub = slowGitHub{Adapter: adapter, latency: latency}
+			if latency > 0 || cachedLaunch {
+				runtime.GitHub = slowGitHub{Adapter: adapter, latency: latency, cachedLaunch: cachedLaunch}
 			}
 			runtime.Repo = staticRepositoryContext{
 				context: usecase.RepositoryContext{
@@ -439,6 +441,7 @@ func newVQATUICommand(runtime commandRuntime, info buildInfo) *cobra.Command {
 	cmd.Flags().StringVar(&scenario, "scenario", string(fake.ScenarioFailing), "fake adapter scenario for PTY VQA")
 	cmd.Flags().StringVar(&actor, "actor", "", "launch actor filter (login or @me)")
 	cmd.Flags().DurationVar(&latency, "latency", 0, "delay every runs listing and identity lookup, to rehearse loading and stale results")
+	cmd.Flags().BoolVar(&cachedLaunch, "cached-launch", false, "serve the fixture runs before the delayed refresh")
 	cmd.Flags().StringVar(&branch, "branch", "main", "the checkout's branch; one the fixture has no runs on rehearses the branch-miss fallback")
 	cmd.Flags().StringVar(&configHome, "config-home", "", "read <dir>/gh-hound/config.toml instead of no config file")
 	return cmd
@@ -460,7 +463,8 @@ func fixtureConfigEnv(env func(string) (string, bool), configHome string) func(s
 // see loading states and out-of-order results. Cancellation still wins.
 type slowGitHub struct {
 	*fake.Adapter
-	latency time.Duration
+	latency      time.Duration
+	cachedLaunch bool
 }
 
 func (g slowGitHub) wait(ctx context.Context) error {
@@ -477,6 +481,14 @@ func (g slowGitHub) ListRuns(ctx context.Context, filter usecase.RunFilter) ([]m
 		return nil, err
 	}
 	return g.Adapter.ListRuns(ctx, filter)
+}
+
+func (g slowGitHub) CachedRuns(ctx context.Context, filter usecase.RunFilter) ([]model.Run, bool) {
+	if !g.cachedLaunch {
+		return nil, false
+	}
+	runs, err := g.Adapter.ListRuns(ctx, filter)
+	return runs, err == nil
 }
 
 func (g slowGitHub) AuthenticatedLogin(ctx context.Context) (string, error) {
@@ -1592,12 +1604,13 @@ func defaultTUIApp(ctx context.Context, runtime commandRuntime, build tui.BuildI
 		GitHub:     githubClient,
 		Repository: repoProvider,
 	}.Resolve(ctx, usecase.LaunchRequest{
-		Repo:    options.Repo,
-		Branch:  options.Branch,
-		All:     options.All,
-		Route:   options.LaunchRoute,
-		PerPage: cfg.PerPage,
-		Actor:   actor,
+		Repo:         options.Repo,
+		Branch:       options.Branch,
+		All:          options.All,
+		Route:        options.LaunchRoute,
+		PerPage:      cfg.PerPage,
+		PreferCached: true,
+		Actor:        actor,
 	})
 	paceJobs := newSessionJobs(githubClient)
 	return tui.NewApp(tui.Options{
@@ -2247,14 +2260,23 @@ func runtimeWithGitHubClient(runtime commandRuntime, options cliOptions) (comman
 	if err != nil {
 		return runtime, closeTrace, err
 	}
+	cfg, err := defaultConfig(runtime.Env)
+	if err != nil {
+		return runtime, closeTrace, err
+	}
 	var loggerOptions github.ClientOptions
+	if transport, ok := client.Transport.(*authTransport); cfg.CacheEnabled && ok {
+		loggerOptions.CacheDir = config.CacheDir(runtime.Env)
+		loggerOptions.CacheMaxBytes = cfg.CacheMaxBytes
+		loggerOptions.CacheScope = transport.cacheScope
+	}
 	if options.TraceHTTP {
 		configured, err := logging.Configure(logging.Options{StateHome: runtime.StateHome, Level: "debug"})
 		if err != nil {
 			return runtime, closeTrace, err
 		}
 		closeTrace = configured.Close
-		loggerOptions = github.ClientOptions{TraceHTTP: true, Logger: configured.Logger}
+		loggerOptions.TraceHTTP, loggerOptions.Logger = true, configured.Logger
 	}
 	runtime.GitHub = github.NewClientWithOptions("https://api.github.com", client, loggerOptions)
 	return runtime, closeTrace, nil
@@ -3026,6 +3048,16 @@ type tokenRefresh struct {
 	token string
 }
 
+func tokenScope(token string) string {
+	return fmt.Sprintf("%x", sha256.Sum256([]byte(token)))
+}
+
+func (t *authTransport) cacheScope() string {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	return tokenScope(t.token)
+}
+
 func (t *authTransport) RoundTrip(req *http.Request) (*http.Response, error) {
 	if !isGitHubHost(req.URL.Hostname()) {
 		return t.base.RoundTrip(req)
@@ -3035,6 +3067,10 @@ func (t *authTransport) RoundTrip(req *http.Request) (*http.Response, error) {
 	t.mu.Unlock()
 	request := req.Clone(req.Context())
 	request.Header.Set("Authorization", "Bearer "+token)
+	if scope := github.RequestCacheScope(req.Context()); scope != "" && scope != tokenScope(token) {
+		request.Header.Del("If-None-Match")
+		request.Header.Del("If-Modified-Since")
+	}
 	response, err := t.base.RoundTrip(request)
 	if err != nil || response.StatusCode != http.StatusUnauthorized || t.refresh == nil {
 		return response, err
@@ -3059,6 +3095,8 @@ func (t *authTransport) RoundTrip(req *http.Request) (*http.Response, error) {
 	}
 	_ = response.Body.Close()
 	retry.Header.Set("Authorization", "Bearer "+newToken)
+	retry.Header.Del("If-None-Match")
+	retry.Header.Del("If-Modified-Since")
 	return t.base.RoundTrip(retry)
 }
 
