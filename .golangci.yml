@@ -7,6 +7,7 @@ run:
 linters:
   enable:
     - errcheck
+    - forbidigo
     - govet
     - staticcheck
     - unused
@@ -14,10 +15,20 @@ linters:
     - misspell
     - revive
   settings:
+    forbidigo:
+      forbid:
+        - pattern: '^time\.Sleep$'
+          msg: 'Wait for a signal or advance the fake clock in a synctest bubble.'
+      analyze-types: true
     revive:
       rules:
         - name: exported
           disabled: true
+  exclusions:
+    rules:
+      - path-except: '_test\.go$'
+        linters:
+          - forbidigo
 
 formatters:
   enable:

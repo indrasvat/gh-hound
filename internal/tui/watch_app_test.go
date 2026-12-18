@@ -6,6 +6,7 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/charmbracelet/x/ansi"
@@ -39,6 +40,17 @@ func watchTwoRunsApp(options Options) App {
 	return NewApp(options)
 }
 
+// advanceWatchPolls drives due ticks, including the drain of each completed poll.
+func advanceWatchPolls(app App, ticks int) App {
+	for range ticks {
+		time.Sleep(app.pollDueInterval()) //nolint:forbidigo // advances synctest fake clock
+		app, _ = app.Refresh()
+		synctest.Wait()
+		app, _ = app.drainTickPoll()
+	}
+	return app
+}
+
 // watchAThenB watches #41, goes back, and opens #42.
 func watchAThenB(t *testing.T, app App) App {
 	t.Helper()
@@ -57,37 +69,36 @@ func watchAThenB(t *testing.T, app App) App {
 // on screen: on main the old run kept polling, its next tick cleared
 // the error, and the user watched the wrong run with no sign of it.
 func TestFailedWatchLoadDoesNotKeepThePreviousRun(t *testing.T) {
-	var firstCalls atomic.Int32
-	app := watchTwoRunsApp(Options{
-		WatchResolver: func(_ context.Context, run model.Run) (watch.Model, error) {
-			if run.ID == watchRunB.ID {
-				return watch.Model{}, errors.New("github log url https://api.github.com/repos/indrasvat/gh-hound/actions/jobs/7/logs returned 502: Bad Gateway")
-			}
-			firstCalls.Add(1)
-			return watch.NewModel(watch.State{Repo: "indrasvat/gh-hound", Branch: "main", Run: run}), nil
-		},
+	synctest.Test(t, func(t *testing.T) {
+		var firstCalls atomic.Int32
+		app := watchTwoRunsApp(Options{
+			WatchResolver: func(_ context.Context, run model.Run) (watch.Model, error) {
+				if run.ID == watchRunB.ID {
+					return watch.Model{}, errors.New("github log url https://api.github.com/repos/indrasvat/gh-hound/actions/jobs/7/logs returned 502: Bad Gateway")
+				}
+				firstCalls.Add(1)
+				return watch.NewModel(watch.State{Repo: "indrasvat/gh-hound", Branch: "main", Run: run}), nil
+			},
+		})
+		defer app.Shutdown()
+
+		app = watchAThenB(t, app)
+		app, _ = app.SettleLoads(time.Second)
+		opened := firstCalls.Load()
+
+		app = advanceWatchPolls(app, 2)
+		view := ansi.Strip(app.ViewSize(100, 24))
+		if strings.Contains(view, "#41") || !strings.Contains(view, "watch unavailable: github log url") {
+			t.Fatalf("failed watch of #42 must show its error, not #41:\n%s", view)
+		}
+		if calls := firstCalls.Load(); calls != opened {
+			t.Fatalf("run #41 polled %d more times after the user left it", calls-opened)
+		}
+		// On main, x here asked to cancel #41, the run the user had left.
+		if app, _ = app.Update(KeyMsg{Key: "x"}); app.TopOverlay() != OverlayNone {
+			t.Fatalf("x on a failed watch opened %s:\n%s", app.TopOverlay(), ansi.Strip(app.ViewSize(100, 24)))
+		}
 	})
-	defer app.Shutdown()
-
-	app = watchAThenB(t, app)
-	app, _ = app.SettleLoads(time.Second)
-	opened := firstCalls.Load()
-
-	for range 20 {
-		app, _ = app.Refresh()
-		time.Sleep(time.Millisecond)
-	}
-	view := ansi.Strip(app.ViewSize(100, 24))
-	if strings.Contains(view, "#41") || !strings.Contains(view, "watch unavailable: github log url") {
-		t.Fatalf("failed watch of #42 must show its error, not #41:\n%s", view)
-	}
-	if calls := firstCalls.Load(); calls != opened {
-		t.Fatalf("run #41 polled %d more times after the user left it", calls-opened)
-	}
-	// On main, x here asked to cancel #41, the run the user had left.
-	if app, _ = app.Update(KeyMsg{Key: "x"}); app.TopOverlay() != OverlayNone {
-		t.Fatalf("x on a failed watch opened %s:\n%s", app.TopOverlay(), ansi.Strip(app.ViewSize(100, 24)))
-	}
 }
 
 // While #42 loads, the screen still holds #41's watch: x must not
@@ -191,29 +202,30 @@ func TestWatchWithoutARunOffersOnlyBack(t *testing.T) {
 
 // f and d are the user's: a poll must not reset them (also on main).
 func TestWatchPollKeepsFollowAndDebug(t *testing.T) {
-	var polls atomic.Int32
-	app := watchTwoRunsApp(Options{
-		WatchResolver: func(_ context.Context, run model.Run) (watch.Model, error) {
-			polls.Add(1)
-			return watch.NewModel(watch.State{Run: run}), nil
-		},
+	synctest.Test(t, func(t *testing.T) {
+		var polls atomic.Int32
+		app := watchTwoRunsApp(Options{
+			WatchResolver: func(_ context.Context, run model.Run) (watch.Model, error) {
+				polls.Add(1)
+				return watch.NewModel(watch.State{Run: run}), nil
+			},
+		})
+		defer app.Shutdown()
+		app, _ = app.Update(KeyMsg{Key: "w"})
+		app, _ = app.SettleLoads(time.Second)
+		app, _ = app.Update(KeyMsg{Key: "f"})
+		app, _ = app.Update(KeyMsg{Key: "d"})
+		app = advanceWatchPolls(app, 3)
+		if polls.Load() != 4 {
+			t.Fatalf("watch resolver calls = %d, want 4", polls.Load())
+		}
+		if app.watch.Follow || !app.watch.Debug {
+			t.Fatalf("after %d polls follow=%v debug=%v, want the user's off/on", polls.Load(), app.watch.Follow, app.watch.Debug)
+		}
+		if view := ansi.Strip(app.ViewSize(100, 24)); !strings.Contains(view, "follow ○") || strings.Contains(view, "follow ●") {
+			t.Fatalf("view does not show follow off:\n%s", view)
+		}
 	})
-	defer app.Shutdown()
-	app, _ = app.Update(KeyMsg{Key: "w"})
-	app, _ = app.SettleLoads(time.Second)
-	app, _ = app.Update(KeyMsg{Key: "f"})
-	app, _ = app.Update(KeyMsg{Key: "d"})
-	for deadline := time.Now().Add(2 * time.Second); polls.Load() < 4 && time.Now().Before(deadline); {
-		app, _ = app.Refresh()
-		time.Sleep(time.Millisecond)
-	}
-	app, _ = app.Refresh()
-	if app.watch.Follow || !app.watch.Debug {
-		t.Fatalf("after %d polls follow=%v debug=%v, want the user's off/on", polls.Load(), app.watch.Follow, app.watch.Debug)
-	}
-	if view := ansi.Strip(app.ViewSize(100, 24)); !strings.Contains(view, "follow ○") || strings.Contains(view, "follow ●") {
-		t.Fatalf("view does not show follow off:\n%s", view)
-	}
 }
 
 // A finished run's watch offers no cancel and claims no stream.
@@ -340,70 +352,65 @@ func TestFailureAndFinishedWatchToggleTimestamps(t *testing.T) {
 // matrix) shows up even after every earlier job has finished — and
 // once the run has finished it stops asking.
 func TestDetailPollFollowsALiveRun(t *testing.T) {
-	var polls atomic.Int32
-	app := watchTwoRunsApp(Options{
-		DetailResolver: func(_ context.Context, run model.Run) (detail.Model, error) {
-			n := polls.Add(1)
-			lint := model.Job{ID: 1, Name: "lint", Status: model.StatusCompleted, Conclusion: model.ConclusionSuccess}
-			jobs := []model.Job{lint}
-			switch {
-			case n >= 6:
-				run.Status, run.Conclusion = model.StatusCompleted, model.ConclusionSuccess
-				jobs = append(jobs, model.Job{ID: 2, Name: "shard", Status: model.StatusCompleted, Conclusion: model.ConclusionSuccess})
-			case n >= 4:
-				jobs = append(jobs, model.Job{ID: 2, Name: "shard", Status: model.StatusInProgress})
-			}
-			return detail.NewModel(run, jobs), nil
-		},
+	synctest.Test(t, func(t *testing.T) {
+		var polls atomic.Int32
+		app := watchTwoRunsApp(Options{
+			DetailResolver: func(_ context.Context, run model.Run) (detail.Model, error) {
+				n := polls.Add(1)
+				lint := model.Job{ID: 1, Name: "lint", Status: model.StatusCompleted, Conclusion: model.ConclusionSuccess}
+				jobs := []model.Job{lint}
+				switch {
+				case n >= 6:
+					run.Status, run.Conclusion = model.StatusCompleted, model.ConclusionSuccess
+					jobs = append(jobs, model.Job{ID: 2, Name: "shard", Status: model.StatusCompleted, Conclusion: model.ConclusionSuccess})
+				case n >= 4:
+					jobs = append(jobs, model.Job{ID: 2, Name: "shard", Status: model.StatusInProgress})
+				}
+				return detail.NewModel(run, jobs), nil
+			},
+		})
+		defer app.Shutdown()
+		app, _ = app.Update(KeyMsg{Key: "enter"})
+		app, _ = app.SettleLoads(time.Second)
+		if app.Route() != RouteDetail {
+			t.Fatalf("route = %s, want detail", app.Route())
+		}
+		app = advanceWatchPolls(app, 5)
+		if app.detail.Run.Status != model.StatusCompleted || len(app.detail.Jobs) != 2 || app.detail.Jobs[1].Status != model.StatusCompleted {
+			t.Fatalf("after %d polls run = %s, jobs = %#v; want the finished run with the late job", polls.Load(), app.detail.Run.Status, app.detail.Jobs)
+		}
+		settled := polls.Load()
+		app = advanceWatchPolls(app, 2)
+		if polls.Load() != settled {
+			t.Fatalf("detail kept polling a finished run: %d → %d", settled, polls.Load())
+		}
 	})
-	defer app.Shutdown()
-	app, _ = app.Update(KeyMsg{Key: "enter"})
-	app, _ = app.SettleLoads(time.Second)
-	if app.Route() != RouteDetail {
-		t.Fatalf("route = %s, want detail", app.Route())
-	}
-	for deadline := time.Now().Add(3 * time.Second); app.detail.Run.Status != model.StatusCompleted && time.Now().Before(deadline); {
-		app, _ = app.Refresh()
-		time.Sleep(time.Millisecond)
-	}
-	if app.detail.Run.Status != model.StatusCompleted || len(app.detail.Jobs) != 2 || app.detail.Jobs[1].Status != model.StatusCompleted {
-		t.Fatalf("after %d polls run = %s, jobs = %#v; want the finished run with the late job", polls.Load(), app.detail.Run.Status, app.detail.Jobs)
-	}
-	settled := polls.Load()
-	for range 50 {
-		app, _ = app.Refresh()
-		time.Sleep(time.Millisecond)
-	}
-	if polls.Load() != settled {
-		t.Fatalf("detail kept polling a finished run: %d → %d", settled, polls.Load())
-	}
 }
 
 // A gate approved elsewhere clears: once the run is past waiting, the
 // pending-environments panel goes, even though the poll lists none.
 func TestDetailPollClearsAPassedGate(t *testing.T) {
-	var polls atomic.Int32
-	app := watchTwoRunsApp(Options{
-		DetailResolver: func(_ context.Context, run model.Run) (detail.Model, error) {
-			m := detail.NewModel(run, []model.Job{{ID: 1, Name: "deploy", Status: model.StatusWaiting}})
-			if polls.Add(1) <= 2 {
-				m.Run.Status = model.StatusWaiting
-				return m.WithPendingDeployments([]model.PendingDeployment{{EnvironmentID: 1, EnvironmentName: "production"}}), nil
-			}
-			m.Run.Status = model.StatusInProgress
-			return m, nil
-		},
+	synctest.Test(t, func(t *testing.T) {
+		var polls atomic.Int32
+		app := watchTwoRunsApp(Options{
+			DetailResolver: func(_ context.Context, run model.Run) (detail.Model, error) {
+				m := detail.NewModel(run, []model.Job{{ID: 1, Name: "deploy", Status: model.StatusWaiting}})
+				if polls.Add(1) <= 2 {
+					m.Run.Status = model.StatusWaiting
+					return m.WithPendingDeployments([]model.PendingDeployment{{EnvironmentID: 1, EnvironmentName: "production"}}), nil
+				}
+				m.Run.Status = model.StatusInProgress
+				return m, nil
+			},
+		})
+		defer app.Shutdown()
+		app, _ = app.Update(KeyMsg{Key: "enter"})
+		app, _ = app.SettleLoads(time.Second)
+		app = advanceWatchPolls(app, 2)
+		if len(app.detail.PendingDeployments) != 0 || app.detail.Run.Status != model.StatusInProgress {
+			t.Fatalf("after %d polls gates = %d, run = %s; want the gate gone", polls.Load(), len(app.detail.PendingDeployments), app.detail.Run.Status)
+		}
 	})
-	defer app.Shutdown()
-	app, _ = app.Update(KeyMsg{Key: "enter"})
-	app, _ = app.SettleLoads(time.Second)
-	for deadline := time.Now().Add(3 * time.Second); len(app.detail.PendingDeployments) > 0 && time.Now().Before(deadline); {
-		app, _ = app.Refresh()
-		time.Sleep(time.Millisecond)
-	}
-	if len(app.detail.PendingDeployments) != 0 || app.detail.Run.Status != model.StatusInProgress {
-		t.Fatalf("after %d polls gates = %d, run = %s; want the gate gone", polls.Load(), len(app.detail.PendingDeployments), app.detail.Run.Status)
-	}
 }
 
 // A poll begun for an earlier opening of the run never lands on a later
@@ -512,38 +519,34 @@ func TestLogOnAStartupFailureSaysNoJobRan(t *testing.T) {
 // finished run too — and its error goes; once answered, a finished run
 // with no jobs stops asking.
 func TestDetailPollRecoversAFailedLoad(t *testing.T) {
-	var calls atomic.Int32
-	app := watchTwoRunsApp(Options{
-		DetailResolver: func(_ context.Context, run model.Run) (detail.Model, error) {
-			if calls.Add(1) <= 2 {
-				return detail.Model{}, errors.New("boom")
-			}
-			run.Status, run.Conclusion = model.StatusCompleted, model.ConclusionSuccess
-			return detail.NewModel(run, nil), nil
-		},
+	synctest.Test(t, func(t *testing.T) {
+		var calls atomic.Int32
+		app := watchTwoRunsApp(Options{
+			DetailResolver: func(_ context.Context, run model.Run) (detail.Model, error) {
+				if calls.Add(1) <= 2 {
+					return detail.Model{}, errors.New("boom")
+				}
+				run.Status, run.Conclusion = model.StatusCompleted, model.ConclusionSuccess
+				return detail.NewModel(run, nil), nil
+			},
+		})
+		defer app.Shutdown()
+		app, _ = app.Update(KeyMsg{Key: "enter"})
+		app, _ = app.SettleLoads(time.Second)
+		if !strings.Contains(ansi.Strip(app.ViewSize(100, 24)), "detail unavailable") {
+			t.Fatalf("first load did not fail:\n%s", ansi.Strip(app.ViewSize(100, 24)))
+		}
+		app = advanceWatchPolls(app, 2)
+		app, _ = app.Refresh()
+		if view := ansi.Strip(app.ViewSize(100, 24)); strings.Contains(view, "detail unavailable") || app.detail.Run.Status != model.StatusCompleted {
+			t.Fatalf("after %d calls the error still shows or the answer was dropped:\n%s", calls.Load(), view)
+		}
+		settled := calls.Load()
+		app = advanceWatchPolls(app, 2)
+		if calls.Load() != settled {
+			t.Fatalf("a finished run with no jobs kept polling: %d → %d", settled, calls.Load())
+		}
 	})
-	defer app.Shutdown()
-	app, _ = app.Update(KeyMsg{Key: "enter"})
-	app, _ = app.SettleLoads(time.Second)
-	if !strings.Contains(ansi.Strip(app.ViewSize(100, 24)), "detail unavailable") {
-		t.Fatalf("first load did not fail:\n%s", ansi.Strip(app.ViewSize(100, 24)))
-	}
-	for deadline := time.Now().Add(3 * time.Second); !app.detailLoaded && time.Now().Before(deadline); {
-		app, _ = app.Refresh()
-		time.Sleep(time.Millisecond)
-	}
-	app, _ = app.Refresh()
-	if view := ansi.Strip(app.ViewSize(100, 24)); strings.Contains(view, "detail unavailable") || app.detail.Run.Status != model.StatusCompleted {
-		t.Fatalf("after %d calls the error still shows or the answer was dropped:\n%s", calls.Load(), view)
-	}
-	settled := calls.Load()
-	for range 50 {
-		app, _ = app.Refresh()
-		time.Sleep(time.Millisecond)
-	}
-	if calls.Load() != settled {
-		t.Fatalf("a finished run with no jobs kept polling: %d → %d", settled, calls.Load())
-	}
 }
 
 // l and ⏎ on a live run with no job listed yet say so; nothing fetched.

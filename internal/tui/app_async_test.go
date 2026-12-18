@@ -2,10 +2,11 @@ package tui
 
 import (
 	"context"
-	"runtime"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/charmbracelet/x/ansi"
@@ -63,69 +64,80 @@ func TestSettleLoadsAppliesResult(t *testing.T) {
 	}
 }
 
+// newTestGate releases a blocked resolver even when an assertion fails.
+func newTestGate(t *testing.T) (<-chan struct{}, func()) {
+	t.Helper()
+	gate := make(chan struct{})
+	release := sync.OnceFunc(func() { close(gate) })
+	t.Cleanup(release)
+	return gate, release
+}
+
 func TestSupersededLoadNeverApplies(t *testing.T) {
-	app := asyncTestApp()
-	var staleApplied atomic.Bool
-	slowDone := make(chan struct{})
-	app = app.startLoad(loadKindRuns, "first", func(context.Context) func(App) App {
-		time.Sleep(30 * time.Millisecond)
-		close(slowDone)
-		return func(a App) App {
-			staleApplied.Store(true)
-			return a
+	synctest.Test(t, func(t *testing.T) {
+		app := asyncTestApp()
+		var staleApplied atomic.Bool
+		release, unblock := newTestGate(t)
+		app = app.startLoad(loadKindRuns, "first", func(context.Context) func(App) App {
+			<-release
+			return func(a App) App {
+				staleApplied.Store(true)
+				return a
+			}
+		})
+		var freshApplied atomic.Bool
+		app = app.startLoad(loadKindRuns, "second", func(context.Context) func(App) App {
+			return func(a App) App {
+				freshApplied.Store(true)
+				return a
+			}
+		})
+		app, ok := app.SettleLoads(time.Second)
+		if !ok {
+			t.Fatal("SettleLoads timed out")
+		}
+		unblock()
+		synctest.Wait()
+		if _, changed := app.drainLoad(); changed {
+			t.Fatal("drain reported change after settle")
+		}
+		if staleApplied.Load() {
+			t.Fatal("superseded load applied its result")
+		}
+		if !freshApplied.Load() {
+			t.Fatal("fresh load never applied")
 		}
 	})
-	var freshApplied atomic.Bool
-	app = app.startLoad(loadKindRuns, "second", func(context.Context) func(App) App {
-		return func(a App) App {
-			freshApplied.Store(true)
-			return a
-		}
-	})
-	app, ok := app.SettleLoads(time.Second)
-	if !ok {
-		t.Fatal("SettleLoads timed out")
-	}
-	<-slowDone
-	// Give the orphaned goroutine every chance to misbehave.
-	time.Sleep(20 * time.Millisecond)
-	if _, changed := app.drainLoad(); changed {
-		t.Fatal("drain reported change after settle")
-	}
-	if staleApplied.Load() {
-		t.Fatal("superseded load applied its result")
-	}
-	if !freshApplied.Load() {
-		t.Fatal("fresh load never applied")
-	}
 }
 
 func TestEscCancelsPendingLoad(t *testing.T) {
-	app := asyncTestApp()
-	var applied atomic.Bool
-	release := make(chan struct{})
-	app = app.startLoad(loadKindRuns, "sniffing", func(context.Context) func(App) App {
-		<-release
-		return func(a App) App {
-			applied.Store(true)
-			return a
+	synctest.Test(t, func(t *testing.T) {
+		app := asyncTestApp()
+		var applied atomic.Bool
+		release, unblock := newTestGate(t)
+		app = app.startLoad(loadKindRuns, "sniffing", func(context.Context) func(App) App {
+			<-release
+			return func(a App) App {
+				applied.Store(true)
+				return a
+			}
+		})
+		app, handled := app.Update(KeyMsg{Key: "esc"})
+		if !handled {
+			t.Fatal("esc with pending load not handled")
+		}
+		if app.load != nil {
+			t.Fatal("esc did not cancel the pending load")
+		}
+		unblock()
+		synctest.Wait()
+		if _, changed := app.drainLoad(); changed {
+			t.Fatal("cancelled load still drained")
+		}
+		if applied.Load() {
+			t.Fatal("cancelled load applied its result")
 		}
 	})
-	app, handled := app.Update(KeyMsg{Key: "esc"})
-	if !handled {
-		t.Fatal("esc with pending load not handled")
-	}
-	if app.load != nil {
-		t.Fatal("esc did not cancel the pending load")
-	}
-	close(release)
-	time.Sleep(20 * time.Millisecond)
-	if _, changed := app.drainLoad(); changed {
-		t.Fatal("cancelled load still drained")
-	}
-	if applied.Load() {
-		t.Fatal("cancelled load applied its result")
-	}
 }
 
 func TestPollIntervalTightensWhileLoading(t *testing.T) {
@@ -187,26 +199,22 @@ func TestSettleLoadsTimesOut(t *testing.T) {
 }
 
 func TestRapidLoadCyclesLeakNoGoroutines(t *testing.T) {
-	app := asyncTestApp()
-	baseline := runtime.NumGoroutine()
-	for range 50 {
-		app = app.startLoad(loadKindRuns, "cycle", func(context.Context) func(App) App {
-			time.Sleep(time.Millisecond)
-			return func(a App) App { return a }
-		})
-	}
-	if _, ok := app.SettleLoads(2 * time.Second); !ok {
-		t.Fatal("loads did not settle")
-	}
-	deadline := time.Now().Add(2 * time.Second)
-	for time.Now().Before(deadline) {
-		runtime.GC()
-		if runtime.NumGoroutine() <= baseline+2 {
-			return
+	synctest.Test(t, func(t *testing.T) {
+		app := asyncTestApp()
+		release := make(chan struct{})
+		for range 50 {
+			app = app.startLoad(loadKindRuns, "cycle", func(context.Context) func(App) App {
+				<-release
+				return func(a App) App { return a }
+			})
 		}
-		time.Sleep(20 * time.Millisecond)
-	}
-	t.Fatalf("goroutines leaked: baseline %d, now %d", baseline, runtime.NumGoroutine())
+		close(release)
+		synctest.Wait()
+		if _, ok := app.SettleLoads(2 * time.Second); !ok {
+			t.Fatal("loads did not settle")
+		}
+		// synctest also requires every superseded load goroutine to exit.
+	})
 }
 
 func TestStatusCycleReloadDoesNotBlock(t *testing.T) {
@@ -311,12 +319,9 @@ func pollCycle(t *testing.T, app App) (App, bool) {
 	if app.tickPoll == nil {
 		t.Fatal("Refresh started no background poll on a pollable route")
 	}
-	deadline := time.Now().Add(2 * time.Second)
-	for !app.tickPoll.ready() {
-		if time.Now().After(deadline) {
-			t.Fatal("background route poll never completed")
-		}
-		time.Sleep(time.Millisecond)
+	synctest.Wait()
+	if !app.tickPoll.ready() {
+		t.Fatal("background route poll never completed")
 	}
 	return app.drainTickPoll()
 }
@@ -375,42 +380,37 @@ func TestDetailResultForAbandonedRunNeverApplies(t *testing.T) {
 }
 
 func TestLogOpenShowsByteProgress(t *testing.T) {
-	app := asyncTestApp()
-	release := make(chan struct{})
-	app.logResolver = func(_ context.Context, run model.Run, job model.Job, progress func(read, total int64)) (logscreen.Model, error) {
-		progress(2202009, 5033165)
-		<-release
-		return sampleLogModel(), nil
-	}
-	app, _ = app.Update(KeyMsg{Key: "l"})
-	if app.Route() != RouteLog {
-		t.Fatalf("route = %v, want log", app.Route())
-	}
-	if app.load == nil || app.load.kind != loadKindLog {
-		t.Fatal("log open started no load")
-	}
-	// Wait for the resolver goroutine to report progress.
-	deadline := time.Now().Add(time.Second)
-	for {
-		if _, _, read, _ := app.load.snapshot(); read > 0 {
-			break
+	synctest.Test(t, func(t *testing.T) {
+		app := asyncTestApp()
+		release, unblock := newTestGate(t)
+		app.logResolver = func(_ context.Context, run model.Run, job model.Job, progress func(read, total int64)) (logscreen.Model, error) {
+			progress(2202009, 5033165)
+			<-release
+			return sampleLogModel(), nil
 		}
-		if time.Now().After(deadline) {
+		app, _ = app.Update(KeyMsg{Key: "l"})
+		if app.Route() != RouteLog {
+			t.Fatalf("route = %v, want log", app.Route())
+		}
+		if app.load == nil || app.load.kind != loadKindLog {
+			t.Fatal("log open started no load")
+		}
+		synctest.Wait()
+		if _, _, read, _ := app.load.snapshot(); read == 0 {
 			t.Fatal("progress never reported")
 		}
-		time.Sleep(time.Millisecond)
-	}
-	app.load.started = time.Now().Add(-200 * time.Millisecond)
-	view := ansi.Strip(app.ViewSized(124))
-	if !strings.Contains(view, "2.1 MB") || !strings.Contains(view, "4.8 MB") || !strings.Contains(view, "▰") {
-		t.Fatalf("log loading view missing byte progress:\n%s", view)
-	}
-	close(release)
-	app = settleApp(t, app)
-	settled := ansi.Strip(app.ViewSized(124))
-	if strings.Contains(settled, "4.8 MB") {
-		t.Fatalf("progress line survived settle:\n%s", settled)
-	}
+		app.load.started = time.Now().Add(-200 * time.Millisecond)
+		view := ansi.Strip(app.ViewSized(124))
+		if !strings.Contains(view, "2.1 MB") || !strings.Contains(view, "4.8 MB") || !strings.Contains(view, "▰") {
+			t.Fatalf("log loading view missing byte progress:\n%s", view)
+		}
+		unblock()
+		app = settleApp(t, app)
+		settled := ansi.Strip(app.ViewSized(124))
+		if strings.Contains(settled, "4.8 MB") {
+			t.Fatalf("progress line survived settle:\n%s", settled)
+		}
+	})
 }
 
 func TestFailureOpenIsAsync(t *testing.T) {
@@ -490,41 +490,40 @@ func TestDispatchOpenIsAsync(t *testing.T) {
 }
 
 func TestRefreshSkipsRoutePollingWhileLoading(t *testing.T) {
-	app := asyncTestApp()
-	var pollCalls atomic.Int32
-	release := make(chan struct{})
-	defer close(release)
-	app.runsResolver = func(context.Context, usecase.RunFilter) ([]model.Run, error) {
-		if pollCalls.Add(1) == 1 {
-			<-release // the load's own fetch holds the queue
+	synctest.Test(t, func(t *testing.T) {
+		app := asyncTestApp()
+		var pollCalls atomic.Int32
+		release := make(chan struct{})
+		defer close(release)
+		app.runsResolver = func(context.Context, usecase.RunFilter) ([]model.Run, error) {
+			if pollCalls.Add(1) == 1 {
+				<-release // the load's own fetch holds the queue
+			}
+			return nil, nil
 		}
-		return nil, nil
-	}
-	app, _ = app.Update(KeyMsg{Key: "f"})
-	if app.load == nil {
-		t.Fatal("no pending load")
-	}
-	// Wait until the load's goroutine has actually entered the resolver.
-	deadline := time.Now().Add(time.Second)
-	for pollCalls.Load() == 0 {
-		if time.Now().After(deadline) {
+		app, _ = app.Update(KeyMsg{Key: "f"})
+		if app.load == nil {
+			t.Fatal("no pending load")
+		}
+		synctest.Wait()
+		if pollCalls.Load() != 1 {
 			t.Fatal("load fetch never started")
 		}
-		time.Sleep(time.Millisecond)
-	}
-	app.load.started = time.Now().Add(-200 * time.Millisecond)
-	// Five animation ticks must not fire route polls: the pending load
-	// owns the queue and frames must keep flowing.
-	for range 5 {
-		var changed bool
-		app, changed = app.Refresh()
-		if !changed {
-			t.Fatal("Refresh did not animate while spinner visible")
+		app.load.started = time.Now().Add(-200 * time.Millisecond)
+		// Five animation ticks must not fire route polls: the pending load
+		// owns the queue and frames must keep flowing.
+		for range 5 {
+			var changed bool
+			app, changed = app.Refresh()
+			if !changed {
+				t.Fatal("Refresh did not animate while spinner visible")
+			}
 		}
-	}
-	if got := pollCalls.Load(); got != 1 {
-		t.Fatalf("route polls during load = %d, want 1 (the load's own fetch)", got)
-	}
+		synctest.Wait()
+		if got := pollCalls.Load(); got != 1 {
+			t.Fatalf("route polls during load = %d, want 1 (the load's own fetch)", got)
+		}
+	})
 }
 
 func TestWatchOpenIsAsync(t *testing.T) {

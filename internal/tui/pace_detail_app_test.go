@@ -5,6 +5,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/charmbracelet/x/ansi"
@@ -52,57 +53,63 @@ func pacedDetailApp(t *testing.T, runs *paceResolverSpy, jobs *jobPaceSpy) App {
 }
 
 func TestDetailPaceFetchesRunThenJobBaselinesOnTicks(t *testing.T) {
-	runs, jobs := newPaceSpy(), &jobPaceSpy{}
-	app := pacedDetailApp(t, runs, jobs)
-	for range 3 {
-		_ = app.ViewSize(120, 30)
-	}
-	if runs.total() != 0 || jobs.calls != 0 {
-		t.Fatalf("render fetched: runs %d jobs %d", runs.total(), jobs.calls)
-	}
-	app = settlePace(t, app)
-	if runs.total() != 1 || jobs.calls != 1 {
-		t.Fatalf("calls: runs %d jobs %d, want one run baseline then one job baseline", runs.total(), jobs.calls)
-	}
-	if len(jobs.baselines[0].Samples) != 10 {
-		t.Fatalf("the job baseline must be built on the run baseline: %+v", jobs.baselines[0])
-	}
-	view := ansi.Strip(app.ViewSize(120, 30))
-	if !strings.Contains(view, "↑ 19s") || !strings.Contains(view, "p pace") {
-		t.Fatalf("detail must flag the slow step and teach p:\n%s", view)
-	}
-	// Cached: more ticks spend nothing.
-	if settlePace(t, app); runs.total() != 1 || jobs.calls != 1 {
-		t.Fatalf("refetched a fresh baseline: runs %d jobs %d", runs.total(), jobs.calls)
-	}
+	synctest.Test(t, func(t *testing.T) {
+		runs, jobs := newPaceSpy(), &jobPaceSpy{}
+		app := pacedDetailApp(t, runs, jobs)
+		for range 3 {
+			_ = app.ViewSize(120, 30)
+		}
+		if runs.total() != 0 || jobs.calls != 0 {
+			t.Fatalf("render fetched: runs %d jobs %d", runs.total(), jobs.calls)
+		}
+		app = settlePace(t, app)
+		if runs.total() != 1 || jobs.calls != 1 {
+			t.Fatalf("calls: runs %d jobs %d, want one run baseline then one job baseline", runs.total(), jobs.calls)
+		}
+		if len(jobs.baselines[0].Samples) != 10 {
+			t.Fatalf("the job baseline must be built on the run baseline: %+v", jobs.baselines[0])
+		}
+		view := ansi.Strip(app.ViewSize(120, 30))
+		if !strings.Contains(view, "↑ 19s") || !strings.Contains(view, "p pace") {
+			t.Fatalf("detail must flag the slow step and teach p:\n%s", view)
+		}
+		// Cached: more ticks spend nothing.
+		if settlePace(t, app); runs.total() != 1 || jobs.calls != 1 {
+			t.Fatalf("refetched a fresh baseline: runs %d jobs %d", runs.total(), jobs.calls)
+		}
+	})
 }
 
 func TestDetailPaceToggleHidesAndSpendsNothing(t *testing.T) {
-	runs, jobs := newPaceSpy(), &jobPaceSpy{}
-	app := pacedDetailApp(t, runs, jobs)
-	app, handled := app.Update(KeyMsg{Key: "p"})
-	if !handled || !app.paceHidden {
-		t.Fatalf("p on detail: handled %v hidden %v", handled, app.paceHidden)
-	}
-	if app = settlePace(t, app); runs.total() != 0 || jobs.calls != 0 {
-		t.Fatalf("hidden Pace fetched: runs %d jobs %d", runs.total(), jobs.calls)
-	}
-	if view := ansi.Strip(app.ViewSize(120, 30)); strings.Contains(view, "↑") {
-		t.Fatalf("hidden Pace drew a mark:\n%s", view)
-	}
-	app, _ = app.Update(KeyMsg{Key: "p"})
-	app = settlePace(t, app)
-	if view := ansi.Strip(app.ViewSize(120, 30)); !strings.Contains(view, "↑ 19s") {
-		t.Fatalf("p again must bring the marks back:\n%s", view)
-	}
+	synctest.Test(t, func(t *testing.T) {
+		runs, jobs := newPaceSpy(), &jobPaceSpy{}
+		app := pacedDetailApp(t, runs, jobs)
+		app, handled := app.Update(KeyMsg{Key: "p"})
+		if !handled || !app.paceHidden {
+			t.Fatalf("p on detail: handled %v hidden %v", handled, app.paceHidden)
+		}
+		if app = settlePace(t, app); runs.total() != 0 || jobs.calls != 0 {
+			t.Fatalf("hidden Pace fetched: runs %d jobs %d", runs.total(), jobs.calls)
+		}
+		if view := ansi.Strip(app.ViewSize(120, 30)); strings.Contains(view, "↑") {
+			t.Fatalf("hidden Pace drew a mark:\n%s", view)
+		}
+		app, _ = app.Update(KeyMsg{Key: "p"})
+		app = settlePace(t, app)
+		if view := ansi.Strip(app.ViewSize(120, 30)); !strings.Contains(view, "↑ 19s") {
+			t.Fatalf("p again must bring the marks back:\n%s", view)
+		}
+	})
 }
 
 func TestDetailPaceConfigOffShowsNoHint(t *testing.T) {
-	runs, jobs := newPaceSpy(), &jobPaceSpy{}
-	app := pacedDetailApp(t, runs, jobs)
-	app.config.Pace = false
-	app = settlePace(t, app)
-	if view := ansi.Strip(app.ViewSize(120, 30)); strings.Contains(view, "p pace") || runs.total()+jobs.calls != 0 {
-		t.Fatalf("pace = false: calls %d, view:\n%s", runs.total()+jobs.calls, view)
-	}
+	synctest.Test(t, func(t *testing.T) {
+		runs, jobs := newPaceSpy(), &jobPaceSpy{}
+		app := pacedDetailApp(t, runs, jobs)
+		app.config.Pace = false
+		app = settlePace(t, app)
+		if view := ansi.Strip(app.ViewSize(120, 30)); strings.Contains(view, "p pace") || runs.total()+jobs.calls != 0 {
+			t.Fatalf("pace = false: calls %d, view:\n%s", runs.total()+jobs.calls, view)
+		}
+	})
 }

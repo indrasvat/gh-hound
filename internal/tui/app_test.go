@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/charmbracelet/x/ansi"
@@ -921,100 +922,70 @@ func TestRunsEndLoadsNextGitHubPage(t *testing.T) {
 }
 
 func TestRefreshReloadsVisibleRunsWithoutKeypress(t *testing.T) {
-	cfg := config.Default()
-	cfg.Welcome = false
-	calls := 0
-	app := NewApp(Options{
-		Config: cfg,
-		Launch: usecase.LaunchContext{
-			Repo:    "openclaw/openclaw",
-			Branch:  "main",
-			Scope:   usecase.LaunchScopeBranch,
-			State:   usecase.LaunchStateRuns,
-			PerPage: 30,
-			Runs: []model.Run{{
-				ID:         9001,
-				Name:       "CI",
-				RunNumber:  44,
-				Status:     model.StatusInProgress,
-				Conclusion: model.ConclusionNone,
-				HeadBranch: "main",
-			}},
-			BranchRuns: []model.Run{{
-				ID:         9001,
-				Name:       "CI",
-				RunNumber:  44,
-				Status:     model.StatusInProgress,
-				Conclusion: model.ConclusionNone,
-				HeadBranch: "main",
-			}},
-		},
-		RunsResolver: func(_ context.Context, filter usecase.RunFilter) ([]model.Run, error) {
-			calls++
-			if filter.Page != 1 || filter.Branch != "main" {
-				t.Fatalf("refresh filter = %#v", filter)
-			}
-			return []model.Run{{
-				ID:         9001,
-				Name:       "CI",
-				RunNumber:  44,
-				Status:     model.StatusCompleted,
-				Conclusion: model.ConclusionSuccess,
-				HeadBranch: "main",
-			}}, nil
-		},
-	})
+	synctest.Test(t, func(t *testing.T) {
+		cfg := config.Default()
+		cfg.Welcome = false
+		calls := 0
+		app := NewApp(Options{
+			Config: cfg,
+			Launch: usecase.LaunchContext{
+				Repo:    "openclaw/openclaw",
+				Branch:  "main",
+				Scope:   usecase.LaunchScopeBranch,
+				State:   usecase.LaunchStateRuns,
+				PerPage: 30,
+				Runs: []model.Run{{
+					ID:         9001,
+					Name:       "CI",
+					RunNumber:  44,
+					Status:     model.StatusInProgress,
+					Conclusion: model.ConclusionNone,
+					HeadBranch: "main",
+				}},
+				BranchRuns: []model.Run{{
+					ID:         9001,
+					Name:       "CI",
+					RunNumber:  44,
+					Status:     model.StatusInProgress,
+					Conclusion: model.ConclusionNone,
+					HeadBranch: "main",
+				}},
+			},
+			RunsResolver: func(_ context.Context, filter usecase.RunFilter) ([]model.Run, error) {
+				calls++
+				if filter.Page != 1 || filter.Branch != "main" {
+					t.Fatalf("refresh filter = %#v", filter)
+				}
+				return []model.Run{{
+					ID:         9001,
+					Name:       "CI",
+					RunNumber:  44,
+					Status:     model.StatusCompleted,
+					Conclusion: model.ConclusionSuccess,
+					HeadBranch: "main",
+				}}, nil
+			},
+		})
 
-	app, changed := pollCycle(t, app)
-	if !changed || calls != 1 {
-		t.Fatalf("refresh changed=%v calls=%d", changed, calls)
-	}
-	view := ansi.Strip(app.ViewSize(100, 20))
-	if !strings.Contains(view, "✔") || !strings.Contains(view, "live") || strings.Contains(view, "⠹") {
-		t.Fatalf("refresh did not update visible run status:\n%s", view)
-	}
+		app, changed := pollCycle(t, app)
+		if !changed || calls != 1 {
+			t.Fatalf("refresh changed=%v calls=%d", changed, calls)
+		}
+		view := ansi.Strip(app.ViewSize(100, 20))
+		if !strings.Contains(view, "✔") || !strings.Contains(view, "live") || strings.Contains(view, "⠹") {
+			t.Fatalf("refresh did not update visible run status:\n%s", view)
+		}
+	})
 }
 
 func TestRefreshBacksOffIdleRunsAndResetsWhenRunning(t *testing.T) {
-	cfg := config.Default()
-	cfg.Welcome = false
-	cfg.PollMin = time.Second
-	cfg.PollMax = 8 * time.Second
-	responses := [][]model.Run{
-		{{
-			ID:         9001,
-			Name:       "CI",
-			RunNumber:  44,
-			Status:     model.StatusCompleted,
-			Conclusion: model.ConclusionSuccess,
-			HeadBranch: "main",
-		}},
-		{{
-			ID:         9001,
-			Name:       "CI",
-			RunNumber:  44,
-			Status:     model.StatusCompleted,
-			Conclusion: model.ConclusionSuccess,
-			HeadBranch: "main",
-		}},
-		{{
-			ID:         9002,
-			Name:       "CI",
-			RunNumber:  45,
-			Status:     model.StatusInProgress,
-			Conclusion: model.ConclusionNone,
-			HeadBranch: "main",
-		}},
-	}
-	app := NewApp(Options{
-		Config: cfg,
-		Launch: usecase.LaunchContext{
-			Repo:    "openclaw/openclaw",
-			Branch:  "main",
-			Scope:   usecase.LaunchScopeBranch,
-			State:   usecase.LaunchStateRuns,
-			PerPage: 30,
-			Runs: []model.Run{{
+	synctest.Test(t, func(t *testing.T) {
+		cfg := config.Default()
+		cfg.Welcome = false
+		cfg.PollMin = time.Second
+		cfg.PollMax = 8 * time.Second
+		responses := [][]model.Run{
+			{{
 				ID:         9001,
 				Name:       "CI",
 				RunNumber:  44,
@@ -1022,180 +993,220 @@ func TestRefreshBacksOffIdleRunsAndResetsWhenRunning(t *testing.T) {
 				Conclusion: model.ConclusionSuccess,
 				HeadBranch: "main",
 			}},
-		},
-		RunsResolver: func(context.Context, usecase.RunFilter) ([]model.Run, error) {
-			next := responses[0]
-			responses = responses[1:]
-			return next, nil
-		},
-	})
+			{{
+				ID:         9001,
+				Name:       "CI",
+				RunNumber:  44,
+				Status:     model.StatusCompleted,
+				Conclusion: model.ConclusionSuccess,
+				HeadBranch: "main",
+			}},
+			{{
+				ID:         9002,
+				Name:       "CI",
+				RunNumber:  45,
+				Status:     model.StatusInProgress,
+				Conclusion: model.ConclusionNone,
+				HeadBranch: "main",
+			}},
+		}
+		app := NewApp(Options{
+			Config: cfg,
+			Launch: usecase.LaunchContext{
+				Repo:    "openclaw/openclaw",
+				Branch:  "main",
+				Scope:   usecase.LaunchScopeBranch,
+				State:   usecase.LaunchStateRuns,
+				PerPage: 30,
+				Runs: []model.Run{{
+					ID:         9001,
+					Name:       "CI",
+					RunNumber:  44,
+					Status:     model.StatusCompleted,
+					Conclusion: model.ConclusionSuccess,
+					HeadBranch: "main",
+				}},
+			},
+			RunsResolver: func(context.Context, usecase.RunFilter) ([]model.Run, error) {
+				next := responses[0]
+				responses = responses[1:]
+				return next, nil
+			},
+		})
 
-	if got := app.PollInterval(); got != time.Second {
-		t.Fatalf("initial poll interval = %s, want 1s", got)
-	}
-	// Assert the adaptive backoff field directly: PollInterval() now
-	// returns the time remaining until the next poll is due, which is
-	// fractionally below the base right after a drain — the backoff
-	// itself lives in a.pollInterval.
-	app, _ = pollCycle(t, app)
-	if got := app.pollInterval; got != 2*time.Second {
-		t.Fatalf("first idle backoff = %s, want 2s", got)
-	}
-	app, _ = pollCycle(t, app)
-	if got := app.pollInterval; got != 4*time.Second {
-		t.Fatalf("second idle backoff = %s, want 4s", got)
-	}
-	app, _ = pollCycle(t, app)
-	if got := app.pollInterval; got != time.Second {
-		t.Fatalf("running backoff = %s, want reset to 1s", got)
-	}
+		if got := app.PollInterval(); got != time.Second {
+			t.Fatalf("initial poll interval = %s, want 1s", got)
+		}
+		// Assert the adaptive backoff field directly: PollInterval() now
+		// returns the time remaining until the next poll is due, which is
+		// fractionally below the base right after a drain — the backoff
+		// itself lives in a.pollInterval.
+		app, _ = pollCycle(t, app)
+		if got := app.pollInterval; got != 2*time.Second {
+			t.Fatalf("first idle backoff = %s, want 2s", got)
+		}
+		app, _ = pollCycle(t, app)
+		if got := app.pollInterval; got != 4*time.Second {
+			t.Fatalf("second idle backoff = %s, want 4s", got)
+		}
+		app, _ = pollCycle(t, app)
+		if got := app.pollInterval; got != time.Second {
+			t.Fatalf("running backoff = %s, want reset to 1s", got)
+		}
+	})
 }
 
 func TestRunsChromeShowsRealRateAndCacheMetadata(t *testing.T) {
-	cfg := config.Default()
-	cfg.Welcome = false
-	meta := usecase.RequestMeta{}
-	app := NewApp(Options{
-		Config: cfg,
-		Launch: usecase.LaunchContext{
-			Repo:    "openclaw/openclaw",
-			Branch:  "main",
-			Scope:   usecase.LaunchScopeBranch,
-			State:   usecase.LaunchStateRuns,
-			PerPage: 30,
-			Runs: []model.Run{{
-				ID:         9001,
-				Name:       "CI",
-				RunNumber:  44,
-				Status:     model.StatusCompleted,
-				Conclusion: model.ConclusionSuccess,
-				HeadBranch: "main",
-			}},
-		},
-		RunsResolver: func(context.Context, usecase.RunFilter) ([]model.Run, error) {
-			meta = usecase.RequestMeta{Status: 304, Cache: "hit", RateRemaining: "4998", RateLimit: "5000"}
-			return []model.Run{{
-				ID:         9001,
-				Name:       "CI",
-				RunNumber:  44,
-				Status:     model.StatusCompleted,
-				Conclusion: model.ConclusionSuccess,
-				HeadBranch: "main",
-			}}, nil
-		},
-		RunsMetadata: func() (usecase.RequestMeta, bool) {
-			return meta, meta.Status != 0 || meta.RateRemaining != ""
-		},
-	})
+	synctest.Test(t, func(t *testing.T) {
+		cfg := config.Default()
+		cfg.Welcome = false
+		meta := usecase.RequestMeta{}
+		app := NewApp(Options{
+			Config: cfg,
+			Launch: usecase.LaunchContext{
+				Repo:    "openclaw/openclaw",
+				Branch:  "main",
+				Scope:   usecase.LaunchScopeBranch,
+				State:   usecase.LaunchStateRuns,
+				PerPage: 30,
+				Runs: []model.Run{{
+					ID:         9001,
+					Name:       "CI",
+					RunNumber:  44,
+					Status:     model.StatusCompleted,
+					Conclusion: model.ConclusionSuccess,
+					HeadBranch: "main",
+				}},
+			},
+			RunsResolver: func(context.Context, usecase.RunFilter) ([]model.Run, error) {
+				meta = usecase.RequestMeta{Status: 304, Cache: "hit", RateRemaining: "4998", RateLimit: "5000"}
+				return []model.Run{{
+					ID:         9001,
+					Name:       "CI",
+					RunNumber:  44,
+					Status:     model.StatusCompleted,
+					Conclusion: model.ConclusionSuccess,
+					HeadBranch: "main",
+				}}, nil
+			},
+			RunsMetadata: func() (usecase.RequestMeta, bool) {
+				return meta, meta.Status != 0 || meta.RateRemaining != ""
+			},
+		})
 
-	before := ansi.Strip(app.ViewSize(120, 20))
-	if strings.Contains(before, "4998/5k") || strings.Contains(before, "304") {
-		t.Fatalf("header invented metadata before refresh:\n%s", before)
-	}
-	app, _ = pollCycle(t, app)
-	after := ansi.Strip(app.ViewSize(120, 20))
-	for _, want := range []string{"1 run loaded", "live", "4998/5k", "304"} {
-		if !strings.Contains(after, want) {
-			t.Fatalf("header missing %q:\n%s", want, after)
+		before := ansi.Strip(app.ViewSize(120, 20))
+		if strings.Contains(before, "4998/5k") || strings.Contains(before, "304") {
+			t.Fatalf("header invented metadata before refresh:\n%s", before)
 		}
-	}
+		app, _ = pollCycle(t, app)
+		after := ansi.Strip(app.ViewSize(120, 20))
+		for _, want := range []string{"1 run loaded", "live", "4998/5k", "304"} {
+			if !strings.Contains(after, want) {
+				t.Fatalf("header missing %q:\n%s", want, after)
+			}
+		}
+	})
 }
 
 func TestRefreshErrorKeepsCachedRunsAndShowsToast(t *testing.T) {
-	cfg := config.Default()
-	cfg.Welcome = false
-	app := NewApp(Options{
-		Config: cfg,
-		Launch: usecase.LaunchContext{
-			Repo:    "openclaw/openclaw",
-			Branch:  "integration",
-			Scope:   usecase.LaunchScopeBranch,
-			State:   usecase.LaunchStateRuns,
-			PerPage: 30,
-			Runs: []model.Run{{
-				ID:           8100,
-				Name:         "CI",
-				DisplayTitle: "cached branch run",
-				RunNumber:    8100,
-				Status:       model.StatusCompleted,
-				Conclusion:   model.ConclusionSuccess,
-				HeadBranch:   "integration",
-			}},
-			BranchRuns: []model.Run{{
-				ID:           8100,
-				Name:         "CI",
-				DisplayTitle: "cached branch run",
-				RunNumber:    8100,
-				Status:       model.StatusCompleted,
-				Conclusion:   model.ConclusionSuccess,
-				HeadBranch:   "integration",
-			}},
-		},
-		RunsResolver: func(context.Context, usecase.RunFilter) ([]model.Run, error) {
-			return nil, usecase.APIError{
-				Kind:    usecase.APIErrorPermission,
-				Status:  403,
-				Message: "Resource not accessible by personal access token",
-			}
-		},
-	})
+	synctest.Test(t, func(t *testing.T) {
+		cfg := config.Default()
+		cfg.Welcome = false
+		app := NewApp(Options{
+			Config: cfg,
+			Launch: usecase.LaunchContext{
+				Repo:    "openclaw/openclaw",
+				Branch:  "integration",
+				Scope:   usecase.LaunchScopeBranch,
+				State:   usecase.LaunchStateRuns,
+				PerPage: 30,
+				Runs: []model.Run{{
+					ID:           8100,
+					Name:         "CI",
+					DisplayTitle: "cached branch run",
+					RunNumber:    8100,
+					Status:       model.StatusCompleted,
+					Conclusion:   model.ConclusionSuccess,
+					HeadBranch:   "integration",
+				}},
+				BranchRuns: []model.Run{{
+					ID:           8100,
+					Name:         "CI",
+					DisplayTitle: "cached branch run",
+					RunNumber:    8100,
+					Status:       model.StatusCompleted,
+					Conclusion:   model.ConclusionSuccess,
+					HeadBranch:   "integration",
+				}},
+			},
+			RunsResolver: func(context.Context, usecase.RunFilter) ([]model.Run, error) {
+				return nil, usecase.APIError{
+					Kind:    usecase.APIErrorPermission,
+					Status:  403,
+					Message: "Resource not accessible by personal access token",
+				}
+			},
+		})
 
-	app, changed := pollCycle(t, app)
-	if !changed {
-		t.Fatal("refresh error should repaint cached rows with toast")
-	}
-	view := ansi.Strip(app.ViewSize(120, 24))
-	for _, want := range []string{"cached branch run", "GitHub access denied", "Resource not accessible by personal access token"} {
-		if !strings.Contains(view, want) {
-			t.Fatalf("refresh error view missing %q:\n%s", want, view)
+		app, changed := pollCycle(t, app)
+		if !changed {
+			t.Fatal("refresh error should repaint cached rows with toast")
 		}
-	}
-	if strings.Contains(view, "hound · empty") {
-		t.Fatalf("refresh error should not replace cached runs with an empty screen:\n%s", view)
-	}
+		view := ansi.Strip(app.ViewSize(120, 24))
+		for _, want := range []string{"cached branch run", "GitHub access denied", "Resource not accessible by personal access token"} {
+			if !strings.Contains(view, want) {
+				t.Fatalf("refresh error view missing %q:\n%s", want, view)
+			}
+		}
+		if strings.Contains(view, "hound · empty") {
+			t.Fatalf("refresh error should not replace cached runs with an empty screen:\n%s", view)
+		}
+	})
 }
 
 func TestRefreshRateLimitToastShowsAutoResumeMetadata(t *testing.T) {
-	cfg := config.Default()
-	cfg.Welcome = false
-	app := NewApp(Options{
-		Config: cfg,
-		Launch: usecase.LaunchContext{
-			Repo:   "openclaw/openclaw",
-			Branch: "integration",
-			Scope:  usecase.LaunchScopeBranch,
-			State:  usecase.LaunchStateRuns,
-			Runs: []model.Run{{
-				ID:           8120,
-				Name:         "CI",
-				DisplayTitle: "cached integration run",
-				RunNumber:    8120,
-				Status:       model.StatusCompleted,
-				Conclusion:   model.ConclusionSuccess,
-				HeadBranch:   "integration",
-			}},
-		},
-		RunsResolver: func(context.Context, usecase.RunFilter) ([]model.Run, error) {
-			return nil, usecase.APIError{
-				Kind:       usecase.APIErrorRateLimit,
-				Status:     403,
-				Message:    "API rate limit exceeded",
-				RetryAfter: 42 * time.Second,
-				ResetAt:    time.Date(2026, 6, 9, 20, 4, 0, 0, time.UTC),
-			}
-		},
-	})
+	synctest.Test(t, func(t *testing.T) {
+		cfg := config.Default()
+		cfg.Welcome = false
+		app := NewApp(Options{
+			Config: cfg,
+			Launch: usecase.LaunchContext{
+				Repo:   "openclaw/openclaw",
+				Branch: "integration",
+				Scope:  usecase.LaunchScopeBranch,
+				State:  usecase.LaunchStateRuns,
+				Runs: []model.Run{{
+					ID:           8120,
+					Name:         "CI",
+					DisplayTitle: "cached integration run",
+					RunNumber:    8120,
+					Status:       model.StatusCompleted,
+					Conclusion:   model.ConclusionSuccess,
+					HeadBranch:   "integration",
+				}},
+			},
+			RunsResolver: func(context.Context, usecase.RunFilter) ([]model.Run, error) {
+				return nil, usecase.APIError{
+					Kind:       usecase.APIErrorRateLimit,
+					Status:     403,
+					Message:    "API rate limit exceeded",
+					RetryAfter: 42 * time.Second,
+					ResetAt:    time.Date(2026, 6, 9, 20, 4, 0, 0, time.UTC),
+				}
+			},
+		})
 
-	app, changed := pollCycle(t, app)
-	if !changed {
-		t.Fatal("rate-limit refresh should repaint cached rows with toast")
-	}
-	view := ansi.Strip(app.ViewSize(140, 24))
-	for _, want := range []string{"cached integration run", "GitHub API · 403", "API rate limit exceeded", "auto-resume in 42s", "reset 20:04 UTC"} {
-		if !strings.Contains(view, want) {
-			t.Fatalf("rate-limit view missing %q:\n%s", want, view)
+		app, changed := pollCycle(t, app)
+		if !changed {
+			t.Fatal("rate-limit refresh should repaint cached rows with toast")
 		}
-	}
+		view := ansi.Strip(app.ViewSize(140, 24))
+		for _, want := range []string{"cached integration run", "GitHub API · 403", "API rate limit exceeded", "auto-resume in 42s", "reset 20:04 UTC"} {
+			if !strings.Contains(view, want) {
+				t.Fatalf("rate-limit view missing %q:\n%s", want, view)
+			}
+		}
+	})
 }
 
 func TestActionPermissionErrorKeepsCurrentScreenAndShowsToast(t *testing.T) {
@@ -1613,19 +1624,21 @@ func watchModelForTest(run model.Run) watchscreen.Model {
 }
 
 func TestPaletteArtifactsEntryReachesDetail(t *testing.T) {
-	app := artifactsTestApp(t, nil)
-	app, _ = app.Update(KeyMsg{Key: ":"})
-	for _, key := range []string{"a", "r", "t", "i"} {
-		app, _ = app.Update(KeyMsg{Key: key})
-	}
-	app, handled := app.Update(KeyMsg{Key: "enter"})
-	if !handled || app.Route() != RouteDetail {
-		t.Fatalf("palette artifacts should open detail: handled=%v route=%s", handled, app.Route())
-	}
-	if app.detail.Focus != detail.FocusArtifacts && len(app.detail.Artifacts) == 0 {
-		// artifacts may still be loading; focus request happens after load
-		app = waitForArtifacts(t, app)
-	}
+	synctest.Test(t, func(t *testing.T) {
+		app := artifactsTestApp(t, nil)
+		app, _ = app.Update(KeyMsg{Key: ":"})
+		for _, key := range []string{"a", "r", "t", "i"} {
+			app, _ = app.Update(KeyMsg{Key: key})
+		}
+		app, handled := app.Update(KeyMsg{Key: "enter"})
+		if !handled || app.Route() != RouteDetail {
+			t.Fatalf("palette artifacts should open detail: handled=%v route=%s", handled, app.Route())
+		}
+		if app.detail.Focus != detail.FocusArtifacts && len(app.detail.Artifacts) == 0 {
+			// artifacts may still be loading; focus request happens after load
+			app = waitForArtifacts(t, app)
+		}
+	})
 }
 
 func TestServerTaggedFilterSkipsLocalSubstringMatch(t *testing.T) {

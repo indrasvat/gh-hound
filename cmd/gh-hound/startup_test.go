@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"context"
+	"errors"
 	"io"
 	"strings"
 	"sync"
@@ -28,14 +29,20 @@ func defaultTUIApp(ctx context.Context, runtime commandRuntime, build tui.BuildI
 }
 
 type syncBuffer struct {
-	mu  sync.Mutex
-	buf bytes.Buffer
+	mu      sync.Mutex
+	buf     bytes.Buffer
+	changed chan struct{}
 }
 
 func (b *syncBuffer) Write(p []byte) (int, error) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
-	return b.buf.Write(p)
+	n, err := b.buf.Write(p)
+	if b.changed != nil {
+		close(b.changed)
+		b.changed = nil
+	}
+	return n, err
 }
 
 func (b *syncBuffer) String() string {
@@ -219,12 +226,23 @@ func TestWelcomeLoadingUsesTheThemeVisibleBeforeEnter(t *testing.T) {
 
 func waitForOutput(t *testing.T, out *syncBuffer, want string) {
 	t.Helper()
-	deadline := time.Now().Add(2 * time.Second)
-	for !strings.Contains(ansi.Strip(out.String()), want) {
-		if time.Now().After(deadline) {
+	timeout := time.After(2 * time.Second)
+	for {
+		out.mu.Lock()
+		visible := ansi.Strip(out.buf.String())
+		if out.changed == nil {
+			out.changed = make(chan struct{})
+		}
+		changed := out.changed
+		out.mu.Unlock()
+		if strings.Contains(visible, want) {
+			return
+		}
+		select {
+		case <-changed:
+		case <-timeout:
 			t.Fatalf("output never showed %q:\n%s", want, ansi.Strip(out.String()))
 		}
-		time.Sleep(5 * time.Millisecond)
 	}
 }
 
@@ -289,7 +307,7 @@ func runFilteredLaunch(t *testing.T, typed string, closeInput bool) filterGitHub
 	t.Helper()
 	out := &syncBuffer{}
 	stdin, keys := io.Pipe()
-	t.Cleanup(func() { _ = keys.Close() })
+	defer func() { _ = keys.Close() }()
 	github := filterGitHub{
 		blockedGitHub: blockedGitHub{
 			cliGitHub: &cliGitHub{runs: []model.Run{cliRun(910, "CI", model.StatusCompleted, model.ConclusionFailure)}},
@@ -299,11 +317,17 @@ func runFilteredLaunch(t *testing.T, typed string, closeInput bool) filterGitHub
 		cancelled: make(chan struct{}),
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-	t.Cleanup(cancel)
+	defer cancel()
+	processed := make(chan struct{}, 1)
 	done := make(chan error, 1)
 	go func() {
 		done <- runTUI(ctx, commandRuntime{
 			Stdout: out, Stderr: io.Discard, Stdin: stdin, IsTTY: true,
+			startupInputProcessed: func(event keyEvent) {
+				if (closeInput && errors.Is(event.err, io.EOF)) || (!closeInput && event.key == "enter") {
+					processed <- struct{}{}
+				}
+			},
 			Env:    mapEnv(map[string]string{"HOUND_WELCOME": "false"}),
 			GitHub: github,
 			Repo:   &cliRepo{context: usecase.RepositoryContext{Repo: "indrasvat/gh-hound", Branch: "main"}},
@@ -316,7 +340,13 @@ func runFilteredLaunch(t *testing.T, typed string, closeInput bool) filterGitHub
 	if closeInput {
 		_ = keys.Close()
 	}
-	time.Sleep(50 * time.Millisecond)
+	select {
+	case <-processed:
+	case err := <-done:
+		t.Fatalf("startup exited before consuming the input: %v", err)
+	case <-ctx.Done():
+		t.Fatal("startup did not consume the input")
+	}
 	close(github.release)
 	if err := <-done; err != nil {
 		t.Fatalf("runTUI err = %v", err)

@@ -7,7 +7,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
-	"time"
+	"testing/synctest"
 
 	"github.com/charmbracelet/x/ansi"
 	"github.com/indrasvat/gh-hound/internal/config"
@@ -149,49 +149,51 @@ func view(app App) string {
 }
 
 func TestActorMeResolvesOnceAndFiltersServerSide(t *testing.T) {
-	server := &actorRuns{rows: actorRows()}
-	viewer := &viewerStub{login: "indrasvat"}
-	app := settleApp(t, typeQuery(t, newActorApp(server, viewer), "actor:@me"))
+	synctest.Test(t, func(t *testing.T) {
+		server := &actorRuns{rows: actorRows()}
+		viewer := &viewerStub{login: "indrasvat"}
+		app := settleApp(t, typeQuery(t, newActorApp(server, viewer), "actor:@me"))
 
-	if got := server.last(); got.Actor != "indrasvat" || got.Branch != "trunk" {
-		t.Fatalf("filter = %+v", got)
-	}
-	screen := view(app)
-	if !strings.Contains(screen, "/actor:@me → @indrasvat · 1 run · Esc clear") || strings.Contains(screen, "@alice") || strings.Contains(screen, "@bob") {
-		t.Fatalf("@me list:\n%s", screen)
-	}
-	for range 5 {
-		app, _ = pollCycle(t, app)
-	}
-	if got := server.last(); got.Actor != "indrasvat" {
-		t.Fatalf("poll dropped the actor: %+v", got)
-	}
-	if calls := viewer.calls.Load(); calls != 1 {
-		t.Fatalf("identity lookups = %d, want 1 per session", calls)
-	}
+		if got := server.last(); got.Actor != "indrasvat" || got.Branch != "trunk" {
+			t.Fatalf("filter = %+v", got)
+		}
+		screen := view(app)
+		if !strings.Contains(screen, "/actor:@me → @indrasvat · 1 run · Esc clear") || strings.Contains(screen, "@alice") || strings.Contains(screen, "@bob") {
+			t.Fatalf("@me list:\n%s", screen)
+		}
+		for range 5 {
+			app, _ = pollCycle(t, app)
+		}
+		if got := server.last(); got.Actor != "indrasvat" {
+			t.Fatalf("poll dropped the actor: %+v", got)
+		}
+		if calls := viewer.calls.Load(); calls != 1 {
+			t.Fatalf("identity lookups = %d, want 1 per session", calls)
+		}
+	})
 }
 
 func TestHeaderShowsOnlyAuthenticatedIdentity(t *testing.T) {
-	app := newActorApp(&actorRuns{rows: actorRows()}, nil)
-	if strings.Contains(view(app), "Git Author Name") || strings.Contains(strings.SplitN(view(app), "\n", 3)[1], "@") {
-		t.Fatalf("header must not present the git author as a login:\n%s", view(app))
-	}
-	viewer := &viewerStub{login: "indrasvat"}
-	app = newActorApp(&actorRuns{rows: actorRows()}, viewer)
-	if strings.Contains(strings.SplitN(view(app), "\n", 3)[1], "@indrasvat") {
-		t.Fatal("identity must not appear before the lookup lands")
-	}
-	if viewer.calls.Load() != 0 {
-		t.Fatal("identity lookup must not run before the first paint")
-	}
-	deadline := time.Now().Add(2 * time.Second)
-	for !strings.Contains(strings.SplitN(view(app), "\n", 3)[1], "⎇ branch trunk · @indrasvat") {
-		if time.Now().After(deadline) {
-			t.Fatalf("header never showed the identity:\n%s", view(app))
+	synctest.Test(t, func(t *testing.T) {
+		app := newActorApp(&actorRuns{rows: actorRows()}, nil)
+		if strings.Contains(view(app), "Git Author Name") || strings.Contains(strings.SplitN(view(app), "\n", 3)[1], "@") {
+			t.Fatalf("header must not present the git author as a login:\n%s", view(app))
+		}
+		viewer := &viewerStub{login: "indrasvat"}
+		app = newActorApp(&actorRuns{rows: actorRows()}, viewer)
+		if strings.Contains(strings.SplitN(view(app), "\n", 3)[1], "@indrasvat") {
+			t.Fatal("identity must not appear before the lookup lands")
+		}
+		if viewer.calls.Load() != 0 {
+			t.Fatal("identity lookup must not run before the first paint")
 		}
 		app, _ = app.Refresh()
-		time.Sleep(time.Millisecond)
-	}
+		synctest.Wait()
+		app, _ = app.Refresh()
+		if !strings.Contains(strings.SplitN(view(app), "\n", 3)[1], "⎇ branch trunk · @indrasvat") {
+			t.Fatalf("header never showed the identity:\n%s", view(app))
+		}
+	})
 }
 
 func TestStaleActorResponseNeverReplacesNewerQuery(t *testing.T) {
@@ -299,46 +301,50 @@ func TestPaginationAndDetailBackKeepFilter(t *testing.T) {
 }
 
 func TestActorMeFailureExplainsAndNeverBroadens(t *testing.T) {
-	server := &actorRuns{rows: actorRows()}
-	viewer := &viewerStub{err: usecase.APIError{Kind: usecase.APIErrorAuth, Status: 401}}
-	app := settleApp(t, typeQuery(t, newActorApp(server, viewer), "actor:@me"))
-	screen := view(app)
-	if !strings.Contains(screen, "can't resolve @me: no valid GitHub credentials") || !strings.Contains(screen, "actor:<login> still works") {
-		t.Fatalf("@me failure not explained:\n%s", screen)
-	}
-	if strings.Contains(screen, "#30") {
-		t.Fatalf("unfiltered rows shown under an unresolved @me:\n%s", screen)
-	}
-	for range 3 {
-		app, _ = pollCycle(t, app)
-	}
-	if viewer.calls.Load() != 1 || server.count() != 0 {
-		t.Fatalf("polls retried the lookup (%d) or listed runs (%d)", viewer.calls.Load(), server.count())
-	}
-	viewer.err, viewer.login = nil, "indrasvat"
-	app = settleApp(t, typeQuery(t, app, "actor:@me"))
-	if viewer.calls.Load() != 2 || !strings.Contains(view(app), "→ @indrasvat") {
-		t.Fatalf("re-applying must retry the lookup:\n%s", view(app))
-	}
-	if !strings.Contains(view(app), "/actor:<login>") && strings.Contains(view(app), "can't resolve") {
-		t.Fatal("stale error survived a successful retry")
-	}
+	synctest.Test(t, func(t *testing.T) {
+		server := &actorRuns{rows: actorRows()}
+		viewer := &viewerStub{err: usecase.APIError{Kind: usecase.APIErrorAuth, Status: 401}}
+		app := settleApp(t, typeQuery(t, newActorApp(server, viewer), "actor:@me"))
+		screen := view(app)
+		if !strings.Contains(screen, "can't resolve @me: no valid GitHub credentials") || !strings.Contains(screen, "actor:<login> still works") {
+			t.Fatalf("@me failure not explained:\n%s", screen)
+		}
+		if strings.Contains(screen, "#30") {
+			t.Fatalf("unfiltered rows shown under an unresolved @me:\n%s", screen)
+		}
+		for range 3 {
+			app, _ = pollCycle(t, app)
+		}
+		if viewer.calls.Load() != 1 || server.count() != 0 {
+			t.Fatalf("polls retried the lookup (%d) or listed runs (%d)", viewer.calls.Load(), server.count())
+		}
+		viewer.err, viewer.login = nil, "indrasvat"
+		app = settleApp(t, typeQuery(t, app, "actor:@me"))
+		if viewer.calls.Load() != 2 || !strings.Contains(view(app), "→ @indrasvat") {
+			t.Fatalf("re-applying must retry the lookup:\n%s", view(app))
+		}
+		if !strings.Contains(view(app), "/actor:<login>") && strings.Contains(view(app), "can't resolve") {
+			t.Fatal("stale error survived a successful retry")
+		}
+	})
 }
 
 func TestFilterLoadErrorHidesRowsAndPollHeals(t *testing.T) {
-	server := &actorRuns{rows: actorRows(), err: usecase.APIError{Kind: usecase.APIErrorNetwork, Message: "connection reset"}}
-	app := settleApp(t, typeQuery(t, newActorApp(server, nil), "actor:alice"))
-	screen := view(app)
-	if !strings.Contains(screen, "couldn't load runs") || strings.Contains(screen, "@bob") {
-		t.Fatalf("load error must replace rows, not show everyone's:\n%s", screen)
-	}
-	server.mu.Lock()
-	server.err = nil
-	server.mu.Unlock()
-	app, _ = pollCycle(t, app)
-	if screen := view(app); strings.Contains(screen, "couldn't load") || !strings.Contains(screen, "@alice") || strings.Contains(screen, "@bob") {
-		t.Fatalf("poll did not heal the filtered list:\n%s", screen)
-	}
+	synctest.Test(t, func(t *testing.T) {
+		server := &actorRuns{rows: actorRows(), err: usecase.APIError{Kind: usecase.APIErrorNetwork, Message: "connection reset"}}
+		app := settleApp(t, typeQuery(t, newActorApp(server, nil), "actor:alice"))
+		screen := view(app)
+		if !strings.Contains(screen, "couldn't load runs") || strings.Contains(screen, "@bob") {
+			t.Fatalf("load error must replace rows, not show everyone's:\n%s", screen)
+		}
+		server.mu.Lock()
+		server.err = nil
+		server.mu.Unlock()
+		app, _ = pollCycle(t, app)
+		if screen := view(app); strings.Contains(screen, "couldn't load") || !strings.Contains(screen, "@alice") || strings.Contains(screen, "@bob") {
+			t.Fatalf("poll did not heal the filtered list:\n%s", screen)
+		}
+	})
 }
 
 func TestEditingKeepsAppliedQueryAndTypedKeysNeverAct(t *testing.T) {
@@ -506,26 +512,28 @@ func TestFilteredGreenListKeepsTheStandardFooter(t *testing.T) {
 }
 
 func TestLaunchWithUnresolvedMeExplainsAndStaysUsable(t *testing.T) {
-	cfg := config.Default()
-	cfg.Welcome = false
-	server := &actorRuns{rows: actorRows()}
-	viewer := &viewerStub{err: usecase.APIError{Kind: usecase.APIErrorAuth, Status: 401}}
-	app := NewApp(Options{Config: cfg, RunsResolver: server.list, ViewerResolver: viewer.resolve, Launch: usecase.LaunchContext{
-		Repo: "cli/cli", Branch: "trunk", Scope: usecase.LaunchScopeBranch, State: usecase.LaunchStateRuns, PerPage: 30,
-		Query: "actor:@me", QueryError: usecase.ViewerError{Err: viewer.err}.Error(),
-	}})
-	screen := view(app)
-	if !strings.Contains(screen, "can't resolve @me") || !strings.Contains(screen, "actor:<login> still works") {
-		t.Fatalf("launch failure must open on the explained runs list:\n%s", screen)
-	}
-	for range 3 {
-		app, _ = pollCycle(t, app)
-	}
-	if server.count() != 0 || strings.Contains(view(app), "#30") {
-		t.Fatalf("polls broadened an unresolved @me: %d listings\n%s", server.count(), view(app))
-	}
-	app = settleApp(t, typeQuery(t, app, "actor:alice"))
-	if screen := view(app); !strings.Contains(screen, "/actor:alice · 1 run") || strings.Contains(screen, "can't resolve") {
-		t.Fatalf("actor:<login> must work after a failed @me launch:\n%s", screen)
-	}
+	synctest.Test(t, func(t *testing.T) {
+		cfg := config.Default()
+		cfg.Welcome = false
+		server := &actorRuns{rows: actorRows()}
+		viewer := &viewerStub{err: usecase.APIError{Kind: usecase.APIErrorAuth, Status: 401}}
+		app := NewApp(Options{Config: cfg, RunsResolver: server.list, ViewerResolver: viewer.resolve, Launch: usecase.LaunchContext{
+			Repo: "cli/cli", Branch: "trunk", Scope: usecase.LaunchScopeBranch, State: usecase.LaunchStateRuns, PerPage: 30,
+			Query: "actor:@me", QueryError: usecase.ViewerError{Err: viewer.err}.Error(),
+		}})
+		screen := view(app)
+		if !strings.Contains(screen, "can't resolve @me") || !strings.Contains(screen, "actor:<login> still works") {
+			t.Fatalf("launch failure must open on the explained runs list:\n%s", screen)
+		}
+		for range 3 {
+			app, _ = pollCycle(t, app)
+		}
+		if server.count() != 0 || strings.Contains(view(app), "#30") {
+			t.Fatalf("polls broadened an unresolved @me: %d listings\n%s", server.count(), view(app))
+		}
+		app = settleApp(t, typeQuery(t, app, "actor:alice"))
+		if screen := view(app); !strings.Contains(screen, "/actor:alice · 1 run") || strings.Contains(screen, "can't resolve") {
+			t.Fatalf("actor:<login> must work after a failed @me launch:\n%s", screen)
+		}
+	})
 }

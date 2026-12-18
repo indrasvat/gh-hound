@@ -5,6 +5,7 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/charmbracelet/x/ansi"
@@ -190,40 +191,42 @@ func TestBoardCancelIsConfirmGated(t *testing.T) {
 }
 
 func TestRefreshPackPushesTheSettledToastOnce(t *testing.T) {
-	settled := []model.Run{
-		packGroupRun(101, "CI", model.StatusCompleted, model.ConclusionSuccess),
-		packGroupRun(102, "Release", model.StatusCompleted, model.ConclusionSuccess),
-		packGroupRun(103, "Docs", model.StatusCompleted, model.ConclusionSuccess),
-	}
-	app := packTestApp(t, Options{
-		PackResolver: func(_ context.Context, state usecase.PackState) (usecase.PackState, error) {
-			state.Runs = settled
-			state.Terminal = true
-			return state, nil
-		},
+	synctest.Test(t, func(t *testing.T) {
+		settled := []model.Run{
+			packGroupRun(101, "CI", model.StatusCompleted, model.ConclusionSuccess),
+			packGroupRun(102, "Release", model.StatusCompleted, model.ConclusionSuccess),
+			packGroupRun(103, "Docs", model.StatusCompleted, model.ConclusionSuccess),
+		}
+		app := packTestApp(t, Options{
+			PackResolver: func(_ context.Context, state usecase.PackState) (usecase.PackState, error) {
+				state.Runs = settled
+				state.Terminal = true
+				return state, nil
+			},
+		})
+		app, _ = app.Update(KeyMsg{Key: "w"})
+		app, _ = app.SettleLoads(time.Second)
+		// The open tick already settled the board; force a live row so the
+		// refresh transition is observable.
+		app.board = app.board.WithRuns(packTestRuns()[:3])
+
+		app, changed := pollCycle(t, app)
+		if !changed {
+			t.Fatal("refresh reported no change")
+		}
+		view := ansi.Strip(app.ViewSized(100))
+		if !strings.Contains(view, "the hunt's home.") {
+			t.Fatalf("settled toast missing:\n%s", view)
+		}
+
+		// A second refresh of the already-settled pack must not re-toast.
+		app.toasts.Toasts = nil
+		app, _ = pollCycle(t, app)
+		view = ansi.Strip(app.ViewSized(100))
+		if strings.Contains(view, "hunt's home") {
+			t.Fatal("settled toast repeated after settle")
+		}
 	})
-	app, _ = app.Update(KeyMsg{Key: "w"})
-	app, _ = app.SettleLoads(time.Second)
-	// The open tick already settled the board; force a live row so the
-	// refresh transition is observable.
-	app.board = app.board.WithRuns(packTestRuns()[:3])
-
-	app, changed := pollCycle(t, app)
-	if !changed {
-		t.Fatal("refresh reported no change")
-	}
-	view := ansi.Strip(app.ViewSized(100))
-	if !strings.Contains(view, "the hunt's home.") {
-		t.Fatalf("settled toast missing:\n%s", view)
-	}
-
-	// A second refresh of the already-settled pack must not re-toast.
-	app.toasts.Toasts = nil
-	app, _ = pollCycle(t, app)
-	view = ansi.Strip(app.ViewSized(100))
-	if strings.Contains(view, "hunt's home") {
-		t.Fatal("settled toast repeated after settle")
-	}
 }
 
 func TestDispatchHandoffAttachesDirectlyFromThe200Body(t *testing.T) {
