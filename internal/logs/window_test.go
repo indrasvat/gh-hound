@@ -83,6 +83,16 @@ func TestFailureWindowRanksDiagnosticsWithinTheFailedStep(t *testing.T) {
 	}
 }
 
+func TestFailureWindowPrefersErrorOverLocatedRemark(t *testing.T) {
+	const failure = "src/main.c:15:4: error: unknown type"
+	raw := "src/main.c:2:3: remark: loop vectorized\n" + strings.Repeat("building\n", 8) +
+		failure + "\n##[error]Process completed with exit code 1."
+	window := Parse(raw).Failure
+	if !window.Found || window.Lines[0].Text != failure {
+		t.Fatalf("expected %q at the start of the window, got %+v", failure, window.Lines)
+	}
+}
+
 func TestFailureWindowIgnoresIncidentalOutput(t *testing.T) {
 	for _, tc := range []struct {
 		name, raw, want string

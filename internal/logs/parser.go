@@ -551,7 +551,8 @@ func extractFailure(lines []Line, folds []Fold) FailureWindow {
 		case codedErrorRE.MatchString(text):
 			return diagnosticWindow(lines, i, terminal)
 		case location != nil:
-			if !isWeakDiagnostic(text[location[1]:]) {
+			message := strings.ToLower(text[location[1]:])
+			if strings.HasPrefix(message, "error:") || strings.HasPrefix(message, "fatal error:") {
 				return diagnosticWindow(lines, i, terminal)
 			}
 		case strings.HasPrefix(text, "error: could not compile"):
