@@ -1,9 +1,121 @@
 package logs
 
 import (
+	"slices"
 	"strings"
 	"testing"
 )
+
+func TestFailureWindowShowsTheCause(t *testing.T) {
+	const terminal = "##[error]Process completed with exit code 101."
+	for _, tc := range []struct {
+		name, raw string
+		first     string
+		contains  string
+	}{
+		{
+			"shellcheck",
+			`2026-12-17T21:40:11.0000000Z ##[group]Run make shellcheck
+2026-12-17T21:40:11.1000000Z make shellcheck
+2026-12-17T21:40:11.2000000Z shell: /usr/bin/bash -e {0}
+2026-12-17T21:40:11.3000000Z ##[endgroup]
+2026-12-17T21:40:36.0000000Z .shux/scripts/leak_guard_selftest.sh:320:69: note: Expressions don't expand in single quotes, use double quotes for that. [SC2016]
+2026-12-17T21:40:36.1000000Z .shux/scripts/leak_guard_selftest.sh:325:30: note: Expressions don't expand in single quotes, use double quotes for that. [SC2016]
+2026-12-17T21:40:36.2000000Z .shux/scripts/leak_guard_selftest.sh:325:51: note: Expressions don't expand in single quotes, use double quotes for that. [SC2016]
+2026-12-17T21:40:36.3000000Z
+2026-12-17T21:40:36.4000000Z ✗ shellcheck found issues in the 156 tracked script(s) above.
+2026-12-17T21:40:36.5000000Z   Fix them, or suppress with an inline directive AND a reason:
+2026-12-17T21:40:36.6000000Z       # shellcheck disable=SCxxxx  # why this is correct here
+2026-12-17T21:40:36.7000000Z make: *** [Makefile:990: shellcheck] Error 1
+2026-12-17T21:40:36.8000000Z ##[error]Process completed with exit code 2.`,
+			".shux/scripts/leak_guard_selftest.sh:320:69",
+			"[SC2016]",
+		},
+		{
+			"rust",
+			"Compiling test v0.1.0\nerror[E0308]: mismatched types\n --> src/x.rs:12:5\n  |\n  | expected `u32`, found `&str`\n  |\n\nFor more information about this error, try `rustc --explain E0308`.\nerror: could not compile `test` (bin \"test\") due to 1 previous error\n" + terminal,
+			"error[E0308]: mismatched types",
+			"--> src/x.rs:12:5",
+		},
+		{
+			"terminal fallback within failed step",
+			"prior step output\n##[group]Run build\nshell: /usr/bin/bash -e {0}\n##[endgroup]\ncompiler quit unexpectedly\n\nmake: *** Error 1\nFix them, or suppress with an inline directive AND a reason:\n# shellcheck disable=SCxxxx\n" + terminal,
+			"compiler quit unexpectedly",
+			"compiler quit unexpectedly",
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			window := Parse(tc.raw).Failure
+			if !window.Found || !strings.HasPrefix(StripTimestamp(window.Lines[0].Text), tc.first) ||
+				!containsLine(window.Lines, tc.contains) || containsLine(window.Lines, "make: ***") ||
+				containsLine(window.Lines, "suppress with") {
+				t.Fatalf("wanted cause and no wrapper, got %+v", window.Lines)
+			}
+		})
+	}
+}
+
+func TestFailureWindowKeepsExistingAnchorContext(t *testing.T) {
+	for _, anchor := range []string{"--- FAIL: TestDecode", "    decode_test.go:8: got 2 want 3", "::error::decode failed"} {
+		raw := "outside\ncontext 1\ncontext 2\ncontext 3\n" + anchor +
+			"\noutput\n##[error]Process completed with exit code 1.\ncleanup"
+		window := Parse(raw).Failure
+		var got []string
+		for _, line := range window.Lines {
+			got = append(got, line.Text)
+		}
+		want := strings.Split(raw, "\n")[1:7]
+		if window.AnchorLine != 5 || !slices.Equal(got, want) {
+			t.Errorf("%s: anchor %d, lines %q, want anchor 5 with %q", anchor, window.AnchorLine, got, want)
+		}
+	}
+}
+
+func TestFailureWindowRanksDiagnosticsWithinTheFailedStep(t *testing.T) {
+	doc := Parse("warning: previous step\n##[group]Run build\n##[endgroup]\n" +
+		"src/x.c:2:3: warning: unused variable\nsrc/x.c:12:5: error: unknown type\n" +
+		"##[error]Process completed with exit code 1.\nerror: cleanup")
+	if first := doc.Failure.Lines[0].Text; first != "src/x.c:12:5: error: unknown type" {
+		t.Fatalf("expected the compiler error first, got %q", first)
+	}
+	if Parse("src/x.c:2:3: warning: unused variable\nnote: see docs\n").Failure.Found {
+		t.Fatal("warnings in a successful log became a failure")
+	}
+}
+
+func TestFailureWindowIgnoresIncidentalOutput(t *testing.T) {
+	for _, tc := range []struct {
+		name, raw, want string
+	}{
+		{
+			"script groups following the runner step header",
+			"##[group]Run make ci\nmake ci\nshell: /usr/bin/bash -e {0}\n##[endgroup]\n" +
+				"##[group]Run lint\nsrc/x.c:12:5: error: unknown type\n##[endgroup]\n" +
+				"##[group]Run tests\ntests skipped\n##[endgroup]\n##[error]Process completed with exit code 2.",
+			"src/x.c:12:5: error: unknown type",
+		},
+		{
+			"early warning",
+			"warning: LF will be replaced by CRLF\n" + strings.Repeat("building\n", 10) +
+				"Segmentation fault\n##[error]Process completed with exit code 139.",
+			"Segmentation fault",
+		},
+		{
+			"clock",
+			"Started at 10:20:30: running suite\n" + strings.Repeat("building\n", 10) +
+				"--- FAIL: TestDecode\n##[error]Process completed with exit code 1.",
+			"--- FAIL: TestDecode",
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			window := Parse(tc.raw).Failure
+			if !containsLine(window.Lines, tc.want) ||
+				containsLine(window.Lines, "LF will be replaced") || containsLine(window.Lines, "Started at") {
+				t.Fatalf("window did not isolate the failure: %+v", window.Lines)
+			}
+		})
+	}
+}
 
 func TestFailureWindowStopsAtTerminalError(t *testing.T) {
 	raw := strings.Join([]string{

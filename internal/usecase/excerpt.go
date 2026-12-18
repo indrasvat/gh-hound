@@ -34,16 +34,56 @@ type Repeat struct {
 // many visible rows as it had lines. repeats are the largest folds.
 func excerpt(ctx context.Context, document logs.Document) (string, []Repeat) {
 	first, last := tailWindow(document)
-	if document.Failure.Found {
-		first, last = document.Failure.StartLine, document.Failure.EndLine
-	}
 	ctx, cancel := context.WithTimeout(ctx, excerptFoldBudget)
 	defer cancel()
 	plan, err := fold.ForDocument(ctx, document, fold.Default())
+	if document.Failure.Found {
+		if err != nil {
+			plan = fold.Plan{}
+		}
+		return joinFailureExcerpt(document.Failure.Lines, plan), repeatsOf(plan)
+	}
 	if err != nil || plan.Rows() == len(plan.Lines) {
 		return joinExcerpt(document, first, last, nil), nil
 	}
 	return joinExcerpt(document, first, last, &plan), repeatsOf(plan)
+}
+
+// Start with the same literal line as the TUI. Folds can summarize later
+// rows, but cannot restore lines the parser left out of the window.
+func joinFailureExcerpt(lines []logs.Line, plan fold.Plan) string {
+	parts := []string{logs.StripTimestamp(lines[0].Text)}
+	next := 1
+	for _, seg := range plan.Segments {
+		if next == len(lines) {
+			break
+		}
+		if seg.Kind != fold.Folded || seg.End < lines[next].Number {
+			continue
+		}
+		for next < len(lines) && lines[next].Number <= seg.Start {
+			parts = append(parts, logs.StripTimestamp(lines[next].Text))
+			next++
+		}
+		for next < len(lines) && lines[next].Number <= seg.End {
+			first := next
+			next++
+			for next < len(lines) && lines[next].Number <= seg.End && lines[next].Number == lines[next-1].Number+1 {
+				next++
+			}
+			if next-first == 1 {
+				parts = append(parts, logs.StripTimestamp(lines[first].Text))
+			} else {
+				clipped := seg
+				clipped.Start, clipped.End = lines[first].Number-1, lines[next-1].Number
+				parts = append(parts, fold.Summarize(clipped, plan.Lines, fold.Shape{}).Marker())
+			}
+		}
+	}
+	for _, line := range lines[next:] {
+		parts = append(parts, logs.StripTimestamp(line.Text))
+	}
+	return strings.TrimSpace(strings.Join(parts, "\n"))
 }
 
 func tailWindow(document logs.Document) (int, int) {

@@ -3,6 +3,7 @@ package logs
 import (
 	"fmt"
 	"regexp"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -81,10 +82,13 @@ type FailureWindow struct {
 }
 
 var (
-	timestampRE = regexp.MustCompile(`\b(?:\d{4}-\d{2}-\d{2}T)?\d{2}:\d{2}:\d{2}(?:\.\d+)?Z\b`)
-	pathRE      = regexp.MustCompile(`\b[\w./-]+\.go:\d+\b`)
-	quotedRE    = regexp.MustCompile(`"[^"]*"`)
-	numberRE    = regexp.MustCompile(`\b\d+\b`)
+	timestampRE  = regexp.MustCompile(`\b(?:\d{4}-\d{2}-\d{2}T)?\d{2}:\d{2}:\d{2}(?:\.\d+)?Z\b`)
+	pathRE       = regexp.MustCompile(`\b[\w./-]+\.go:\d+\b`)
+	locationRE   = regexp.MustCompile(`^(?:[A-Za-z]:)?[^\s:]*[A-Za-z_./\\][^\s:]*:\d+:\d+:\s*`)
+	codedErrorRE = regexp.MustCompile(`^error\[[A-Z]\d+\]:`)
+	makeErrorRE  = regexp.MustCompile(`^g?make(?:\[\d+\])?: \*\*\* (?:\[.*\] )?Error \d+$`)
+	quotedRE     = regexp.MustCompile(`"[^"]*"`)
+	numberRE     = regexp.MustCompile(`\b\d+\b`)
 )
 
 func Parse(raw string) Document {
@@ -206,7 +210,7 @@ func Parse(raw string) Document {
 		Commands:    commands,
 		Annotations: annotations,
 		Masks:       masks,
-		Failure:     extractFailure(lines),
+		Failure:     extractFailure(lines, folds),
 	}
 }
 
@@ -511,34 +515,136 @@ func firstTokenAt(text string, index int) string {
 	return text[index:end]
 }
 
-func extractFailure(lines []Line) FailureWindow {
+func extractFailure(lines []Line, folds []Fold) FailureWindow {
+	stepStart, terminal := 0, len(lines)
 	for i, line := range lines {
-		if isFailureAnchor(line.Text) {
-			start := max(0, i-3)
-			end := min(len(lines), i+6)
-			// A terminal "process completed" marker ends the story;
-			// anything after it is post-job cleanup noise.
-			for j := i; j < end; j++ {
-				if isTerminalError(lines[j].Text) {
-					end = j + 1
+		if isTerminalError(strings.TrimSpace(StripTimestamp(line.Text))) {
+			terminal = i
+			break
+		}
+	}
+	if terminal < len(lines) {
+		for _, group := range folds {
+			if group.StartLine > terminal {
+				break
+			}
+			if group.Depth != 0 || group.EndLine > terminal || !strings.HasPrefix(group.Title, "Run ") ||
+				!strings.HasPrefix(CommandText(lines[group.StartLine-1].Text), "##[group]") {
+				continue
+			}
+			// The runner emits a header around the command, inputs, and
+			// environment before starting the step's actual output.
+			for _, line := range lines[group.StartLine:group.EndLine] {
+				text := strings.TrimSpace(StripTimestamp(line.Text))
+				if strings.HasPrefix(text, "shell: ") || text == "with:" || text == "env:" {
+					stepStart = group.EndLine
 					break
 				}
 			}
-			return FailureWindow{
-				Found:      true,
-				AnchorLine: line.Number,
-				StartLine:  lines[start].Number,
-				EndLine:    lines[end-1].Number,
-				Lines:      append([]Line(nil), lines[start:end]...),
-			}
 		}
 	}
-	return FailureWindow{}
+	summary := -1
+	for i := stepStart; i < terminal; i++ {
+		text := strings.TrimSpace(StripTimestamp(lines[i].Text))
+		location := locationRE.FindStringIndex(text)
+		switch {
+		case codedErrorRE.MatchString(text):
+			return diagnosticWindow(lines, i, terminal)
+		case location != nil:
+			if !isWeakDiagnostic(text[location[1]:]) {
+				return diagnosticWindow(lines, i, terminal)
+			}
+		case strings.HasPrefix(text, "error: could not compile"):
+			if summary < 0 {
+				summary = i
+			}
+		case !isWeakDiagnostic(text) && isFailureAnchor(text):
+			return legacyWindow(lines, i, stepStart, terminal)
+		}
+	}
+	if terminal == len(lines) && summary < 0 {
+		return FailureWindow{}
+	}
+	// A warning earlier in the step can be unrelated to its failure.
+	// Look for weak diagnostics among the last useful lines of output.
+	tail := meaningfulTail(lines[stepStart:terminal], 8)
+	for _, line := range tail {
+		text := strings.TrimSpace(StripTimestamp(line.Text))
+		if location := locationRE.FindStringIndex(text); location != nil {
+			text = text[location[1]:]
+		}
+		if isWeakDiagnostic(text) {
+			return diagnosticWindow(lines, line.Number-1, terminal)
+		}
+	}
+	if summary >= 0 {
+		return legacyWindow(lines, summary, stepStart, terminal)
+	}
+	window := append(tail[max(0, len(tail)-4):], lines[terminal])
+	return failureWindow(window, window[0].Number)
+}
+
+func meaningfulTail(lines []Line, limit int) []Line {
+	var tail []Line
+	for i := len(lines) - 1; i >= 0 && len(tail) < limit; i-- {
+		if !isExcerptNoise(lines[i].Text) {
+			tail = append(tail, lines[i])
+		}
+	}
+	slices.Reverse(tail)
+	return tail
+}
+
+func legacyWindow(lines []Line, anchor, stepStart, terminal int) FailureWindow {
+	start := max(stepStart, anchor-3)
+	end := min(len(lines), terminal+1, anchor+6)
+	// Blank context would be invisible at the start of the JSON excerpt.
+	for start < anchor && strings.TrimSpace(StripTimestamp(lines[start].Text)) == "" {
+		start++
+	}
+	return failureWindow(slices.Clone(lines[start:end]), lines[anchor].Number)
+}
+
+func diagnosticWindow(lines []Line, anchor, terminal int) FailureWindow {
+	var window []Line
+	for i := anchor; i < terminal && len(window) < 6; i++ {
+		if !isExcerptNoise(lines[i].Text) {
+			window = append(window, lines[i])
+		}
+	}
+	if terminal < len(lines) {
+		window = append(window, lines[terminal])
+	}
+	return failureWindow(window, lines[anchor].Number)
+}
+
+func failureWindow(lines []Line, anchor int) FailureWindow {
+	return FailureWindow{
+		Found:      true,
+		AnchorLine: anchor,
+		StartLine:  lines[0].Number,
+		EndLine:    lines[len(lines)-1].Number,
+		Lines:      lines,
+	}
+}
+
+func isWeakDiagnostic(text string) bool {
+	return strings.HasPrefix(text, "warning:") || strings.HasPrefix(text, "note:")
+}
+
+func isExcerptNoise(text string) bool {
+	text = strings.TrimSpace(StripTimestamp(text))
+	return text == "" || makeErrorRE.MatchString(text) ||
+		strings.HasPrefix(text, "✗ shellcheck found issues") ||
+		strings.HasPrefix(text, "Fix them, or suppress with an inline directive") ||
+		strings.HasPrefix(text, "# shellcheck disable=") ||
+		strings.HasPrefix(text, "For more information about this error, try `rustc --explain") ||
+		strings.HasPrefix(text, "error: could not compile")
 }
 
 func isTerminalError(text string) bool {
-	return strings.Contains(text, "Process completed with exit code") &&
-		(strings.Contains(text, "##[error") || strings.Contains(text, "::error"))
+	return strings.HasPrefix(text, "##[error]Process completed with exit code ") ||
+		strings.HasPrefix(text, "::error::Process completed with exit code ")
 }
 
 // ClockTime extracts the zero-padded clock portion ("15:53:14.280...")

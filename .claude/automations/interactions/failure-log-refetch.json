@@ -3,6 +3,6 @@
     "Log render failed",
     "link had expired",
     "HTTP 410",
-    "Process completed with exit code 1"
+    "--- FAIL: TestLexIdent/trailing_underscore"
   ]
 }

@@ -150,17 +150,11 @@ func TestFailurePanelTabFocusAndEvidenceDrillDown(t *testing.T) {
 	app := NewScenarioApp("failure", BuildInfo{Version: "test"})
 	app = failureWithPanel(t, app)
 
-	// j/k drive the excerpt viewport while it has focus. The window
-	// already shows the last line, so only k can move it.
-	beforeOffset := app.failure.Offset
-	app, handled := app.Update(KeyMsg{Key: "k"})
-	if !handled {
-		t.Fatal("failure k must be handled (excerpt scroll)")
+	// j belongs to the excerpt until tab gives the evidence panel focus.
+	app, handled := app.Update(KeyMsg{Key: "j"})
+	if !handled || app.failure.PanelSelected != 0 {
+		t.Fatalf("viewport j: handled=%v, evidence row=%d, want 0", handled, app.failure.PanelSelected)
 	}
-	if app.failure.Offset == beforeOffset {
-		t.Fatalf("excerpt offset = %d, want scrolled from %d", app.failure.Offset, beforeOffset)
-	}
-	app, _ = app.Update(KeyMsg{Key: "j"})
 
 	// tab hands focus to the panel; j/k then move the evidence cursor.
 	app, handled = app.Update(KeyMsg{Key: "tab"})
