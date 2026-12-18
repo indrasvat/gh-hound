@@ -241,11 +241,13 @@ func TestActorMeUsesTheRunRequestTokenPrecedence(t *testing.T) {
 		{map[string]string{}, "Bearer keyring"},
 	}
 	for _, tt := range tests {
-		client := authenticatedHTTPClient(mapEnv(tt.env), func() string { return "keyring" })
+		client, err := authenticatedHTTPClient(mapEnv(tt.env), func() string { return "keyring" })
+		if err != nil {
+			t.Fatal(err)
+		}
 		recorder := &headerRecorder{}
-		transport := client.Transport.(authTransport)
+		transport := client.Transport.(*authTransport)
 		transport.base = recorder
-		client.Transport = transport
 		resolve := viewerResolver(github.NewClient("https://api.github.com", client))
 		login, err := resolve(context.Background())
 		if err != nil || login != "alice" || len(recorder.auth) != 1 || recorder.auth[0] != "/user "+tt.want {

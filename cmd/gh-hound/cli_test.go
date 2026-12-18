@@ -936,13 +936,13 @@ func TestAgentSurfaceAPIErrorExitsTwo(t *testing.T) {
 }
 
 func TestAuthenticatedHTTPClientFallsBackToGhKeyring(t *testing.T) {
-	client := authenticatedHTTPClient(emptyEnv, func() string {
+	client, err := authenticatedHTTPClient(emptyEnv, func() string {
 		return "gh-keyring-token"
 	})
-	transport, ok := client.Transport.(authTransport)
-	if !ok {
-		t.Fatalf("transport = %T, want authTransport", client.Transport)
+	if err != nil {
+		t.Fatal(err)
 	}
+	transport := client.Transport.(*authTransport)
 	req := requestThroughAuthTransport(t, transport, "https://api.github.com/repos/openclaw/openclaw/actions/runs")
 	if got := req.Header.Get("Authorization"); got != "Bearer gh-keyring-token" {
 		t.Fatalf("Authorization = %q, want gh keyring bearer token", got)
@@ -950,13 +950,13 @@ func TestAuthenticatedHTTPClientFallsBackToGhKeyring(t *testing.T) {
 }
 
 func TestAuthenticatedHTTPClientEnvTokenWinsOverGhKeyring(t *testing.T) {
-	client := authenticatedHTTPClient(mapEnv(map[string]string{"GH_TOKEN": "env-token"}), func() string {
+	client, err := authenticatedHTTPClient(mapEnv(map[string]string{"GH_TOKEN": "env-token"}), func() string {
 		return "gh-keyring-token"
 	})
-	transport, ok := client.Transport.(authTransport)
-	if !ok {
-		t.Fatalf("transport = %T, want authTransport", client.Transport)
+	if err != nil {
+		t.Fatal(err)
 	}
+	transport := client.Transport.(*authTransport)
 	req := requestThroughAuthTransport(t, transport, "https://api.github.com/repos/openclaw/openclaw/actions/runs")
 	if got := req.Header.Get("Authorization"); got != "Bearer env-token" {
 		t.Fatalf("Authorization = %q, want env bearer token", got)
@@ -964,7 +964,7 @@ func TestAuthenticatedHTTPClientEnvTokenWinsOverGhKeyring(t *testing.T) {
 }
 
 func TestAuthenticatedHTTPClientDoesNotAttachTokenToRedirectedLogHosts(t *testing.T) {
-	transport := authTransport{token: "github-token"}
+	transport := &authTransport{token: "github-token"}
 	githubReq := requestThroughAuthTransport(t, transport, "https://api.github.com/repos/openclaw/openclaw/actions/jobs/1/logs")
 	if got := githubReq.Header.Get("Authorization"); got != "Bearer github-token" {
 		t.Fatalf("github Authorization = %q", got)
@@ -976,7 +976,7 @@ func TestAuthenticatedHTTPClientDoesNotAttachTokenToRedirectedLogHosts(t *testin
 	}
 }
 
-func requestThroughAuthTransport(t *testing.T, transport authTransport, rawURL string) *http.Request {
+func requestThroughAuthTransport(t *testing.T, transport *authTransport, rawURL string) *http.Request {
 	t.Helper()
 	var seen *http.Request
 	transport.base = roundTripFunc(func(req *http.Request) (*http.Response, error) {
