@@ -1182,13 +1182,6 @@ func runTUI(ctx context.Context, runtime commandRuntime, info buildInfo, options
 		Commit:  info.Commit,
 		Date:    info.Date,
 	}
-	preparedRuntime, closeTrace, err := runtimeWithGitHubClient(runtime, options)
-	if err != nil {
-		return err
-	}
-	defer func() {
-		_ = closeTrace()
-	}()
 	cfg, keymap, err := tuiConfig(runtime.Env)
 	if err != nil {
 		return err
@@ -1240,7 +1233,7 @@ func runTUI(ctx context.Context, runtime commandRuntime, info buildInfo, options
 	var screen interface {
 		ViewSize(width, height int) string
 	} = startup
-	render := func() error {
+	paint := func() error {
 		if runtime.IsTTY {
 			return renderer.Render(screen.ViewSize(width, height))
 		}
@@ -1254,7 +1247,7 @@ func runTUI(ctx context.Context, runtime commandRuntime, info buildInfo, options
 		renderer.SetSize(width, height)
 		renderer.Invalidate()
 	}
-	if err := render(); err != nil {
+	if err := paint(); err != nil {
 		return err
 	}
 
@@ -1262,21 +1255,34 @@ func runTUI(ctx context.Context, runtime commandRuntime, info buildInfo, options
 	// startup frame keeps painting meanwhile, and keys typed before the
 	// app exists are replayed into it.
 	type built struct {
-		app tui.App
-		err error
+		app        tui.App
+		closeTrace func() error
+		err        error
 	}
 	appCtx, cancelApp := context.WithCancel(ctx)
 	defer cancelApp()
-	ready := make(chan built, 1)
+	ready := make(chan built)
 	go func() {
-		app, err := defaultTUIApp(appCtx, preparedRuntime, build, options)
-		ready <- built{app, err}
+		prepared, closeTrace, err := runtimeWithGitHubClient(runtime, options)
+		var app tui.App
+		if err == nil {
+			app, err = defaultTUIApp(appCtx, prepared, build, options)
+		}
+		select {
+		case ready <- built{app, closeTrace, err}:
+		case <-appCtx.Done():
+			if err == nil {
+				app.Shutdown()
+			}
+			_ = closeTrace()
+		}
 	}()
 	events := readKeys(runtime.Stdin)
 	ticker := time.NewTicker(startup.PollInterval())
 	defer ticker.Stop()
 	var typed []string
 	var app tui.App
+	var launchOutcome error
 	inputEnded := false
 	for starting := true; starting; {
 		select {
@@ -1284,7 +1290,7 @@ func runTUI(ctx context.Context, runtime commandRuntime, info buildInfo, options
 			return context.Cause(ctx)
 		case <-resizeEvents:
 			resize()
-			if err := render(); err != nil {
+			if err := paint(); err != nil {
 				return err
 			}
 		case event := <-events:
@@ -1305,14 +1311,26 @@ func runTUI(ctx context.Context, runtime commandRuntime, info buildInfo, options
 			if !runtime.IsTTY {
 				continue
 			}
-			if err := render(); err != nil {
+			if err := paint(); err != nil {
 				return err
 			}
 		case result := <-ready:
-			if result.err != nil {
+			defer func() { _ = result.closeTrace() }()
+			app = result.app
+			if errors.Is(result.err, errNoGitHubToken) {
+				cfg.Welcome = false
+				app = tui.NewApp(tui.Options{
+					Config: cfg, Keymap: keymap, Palette: options.palette, Build: build,
+					Launch: usecase.LaunchContext{
+						Repo: options.Repo, State: usecase.LaunchStateError,
+						ErrorKind: usecase.APIErrorAuth, ErrorMessage: errNoGitHubToken.Error(),
+					},
+				})
+				launchOutcome = outcomeError{code: render.ExitError}
+			} else if result.err != nil {
 				return result.err
 			}
-			app, starting = result.app, false
+			starting = false
 		}
 	}
 	// Cancel in-flight background fetches on every exit path (quit,
@@ -1321,22 +1339,22 @@ func runTUI(ctx context.Context, runtime commandRuntime, info buildInfo, options
 	defer func() { app.Shutdown() }()
 	app = app.WithViewport(width, height)
 	screen = &app
-	if err := render(); err != nil {
+	if err := paint(); err != nil {
 		return err
 	}
 	for _, key := range typed {
 		if app.ShouldQuit() {
-			return nil
+			return launchOutcome
 		}
 		var handled bool
 		if app, handled = app.Update(tui.KeyMsg{Key: key}); handled {
-			if err := render(); err != nil {
+			if err := paint(); err != nil {
 				return err
 			}
 		}
 	}
 	if inputEnded {
-		return nil
+		return launchOutcome
 	}
 
 	ticker.Reset(app.PollInterval())
@@ -1347,13 +1365,13 @@ func runTUI(ctx context.Context, runtime commandRuntime, info buildInfo, options
 		case <-resizeEvents:
 			resize()
 			app = app.WithViewport(width, height)
-			if err := render(); err != nil {
+			if err := paint(); err != nil {
 				return err
 			}
 		case event := <-events:
 			if event.err != nil {
 				if errors.Is(event.err, io.EOF) {
-					return nil
+					return launchOutcome
 				}
 				return event.err
 			}
@@ -1361,7 +1379,7 @@ func runTUI(ctx context.Context, runtime commandRuntime, info buildInfo, options
 			app, handled = app.Update(tui.KeyMsg{Key: event.key})
 			if handled {
 				ticker.Reset(app.PollInterval())
-				if err := render(); err != nil {
+				if err := paint(); err != nil {
 					return err
 				}
 			}
@@ -1370,13 +1388,13 @@ func runTUI(ctx context.Context, runtime commandRuntime, info buildInfo, options
 			app, changed = app.Refresh()
 			ticker.Reset(app.PollInterval())
 			if changed {
-				if err := render(); err != nil {
+				if err := paint(); err != nil {
 					return err
 				}
 			}
 		}
 	}
-	return nil
+	return launchOutcome
 }
 
 // signalExit reports a signal the shell way: 128 plus its number.
@@ -1550,7 +1568,7 @@ func defaultTUIApp(ctx context.Context, runtime commandRuntime, build tui.BuildI
 			return tui.App{}, fmt.Errorf("--actor: %w", err)
 		}
 	}
-	githubClient := githubClientForRuntime(runtime)
+	githubClient := runtime.GitHub
 	repoProvider := repoProviderForRuntime(runtime)
 	// One limiter paces every mutation the TUI can fire — reruns,
 	// cancels, and deployment reviews share the same budget.
@@ -2220,18 +2238,15 @@ func viewerResolver(githubClient usecase.GitHub) func(context.Context) (string, 
 	return viewer.AuthenticatedLogin
 }
 
-func githubClientForRuntime(runtime commandRuntime) usecase.GitHub {
-	if runtime.GitHub != nil {
-		return runtime.GitHub
-	}
-	return github.NewClient("https://api.github.com", authenticatedHTTPClient(runtime.Env, ghTokenLookup(runtime)))
-}
-
 func runtimeWithGitHubClient(runtime commandRuntime, options cliOptions) (commandRuntime, func() error, error) {
-	if runtime.GitHub != nil {
-		return runtime, func() error { return nil }, nil
-	}
 	closeTrace := func() error { return nil }
+	if runtime.GitHub != nil {
+		return runtime, closeTrace, nil
+	}
+	client, err := authenticatedHTTPClient(runtime.Env, ghTokenLookup(runtime))
+	if err != nil {
+		return runtime, closeTrace, err
+	}
 	var loggerOptions github.ClientOptions
 	if options.TraceHTTP {
 		configured, err := logging.Configure(logging.Options{StateHome: runtime.StateHome, Level: "debug"})
@@ -2241,7 +2256,7 @@ func runtimeWithGitHubClient(runtime commandRuntime, options cliOptions) (comman
 		closeTrace = configured.Close
 		loggerOptions = github.ClientOptions{TraceHTTP: true, Logger: configured.Logger}
 	}
-	runtime.GitHub = github.NewClientWithOptions("https://api.github.com", authenticatedHTTPClient(runtime.Env, ghTokenLookup(runtime)), loggerOptions)
+	runtime.GitHub = github.NewClientWithOptions("https://api.github.com", client, loggerOptions)
 	return runtime, closeTrace, nil
 }
 
@@ -2476,7 +2491,7 @@ func resolveTarget(ctx context.Context, options cliOptions, runtime commandRunti
 	if err != nil {
 		return resolvedTarget{}, err
 	}
-	githubClient := githubClientForRuntime(preparedRuntime)
+	githubClient := preparedRuntime.GitHub
 	repoProvider := repoProviderForRuntime(preparedRuntime)
 
 	repoCtx, err := repoProvider.Current(ctx)
@@ -2962,21 +2977,22 @@ func filterRunsByConclusion(runs []model.Run, rawStatus string) []model.Run {
 	return filtered
 }
 
-func authenticatedHTTPClient(lookup func(string) (string, bool), ghToken func() string) *http.Client {
+var errNoGitHubToken = errors.New("no GitHub token: run gh auth login, or set GH_TOKEN")
+
+func authenticatedHTTPClient(lookup func(string) (string, bool), ghToken func() string) (*http.Client, error) {
 	if lookup == nil {
 		lookup = os.LookupEnv
 	}
 	token := firstLookup(lookup, "GH_TOKEN", "GITHUB_TOKEN")
+	transport := &authTransport{token: token, base: http.DefaultTransport}
 	if token == "" && ghToken != nil {
-		token = strings.TrimSpace(ghToken())
+		transport.token = strings.TrimSpace(ghToken())
+		transport.refresh = ghToken
 	}
-	if token == "" {
-		return http.DefaultClient
+	if transport.token == "" {
+		return nil, errNoGitHubToken
 	}
-	return &http.Client{Transport: authTransport{
-		token: token,
-		base:  http.DefaultTransport,
-	}}
+	return &http.Client{Transport: transport}, nil
 }
 
 func ghTokenLookup(runtime commandRuntime) func() string {
@@ -2987,9 +3003,8 @@ func ghTokenLookup(runtime commandRuntime) func() string {
 }
 
 func ghAuthToken() string {
-	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
-	defer cancel()
-	cmd := exec.CommandContext(ctx, "gh", "auth", "token")
+	// gh owns the refresh deadline. Killing it during rotation can strand the credential.
+	cmd := exec.Command("gh", "auth", "token", "--hostname", "github.com")
 	out, err := cmd.Output()
 	if err != nil {
 		return ""
@@ -2998,19 +3013,89 @@ func ghAuthToken() string {
 }
 
 type authTransport struct {
-	token string
-	base  http.RoundTripper
+	base    http.RoundTripper
+	refresh func() string
+
+	mu      sync.Mutex
+	token   string
+	pending *tokenRefresh
 }
 
-func (t authTransport) RoundTrip(req *http.Request) (*http.Response, error) {
-	clone := req.Clone(req.Context())
-	if isGitHubHost(clone.URL.Hostname()) {
-		clone.Header.Set("Authorization", "Bearer "+t.token)
+type tokenRefresh struct {
+	done  chan struct{}
+	token string
+}
+
+func (t *authTransport) RoundTrip(req *http.Request) (*http.Response, error) {
+	if !isGitHubHost(req.URL.Hostname()) {
+		return t.base.RoundTrip(req)
 	}
-	if t.base == nil {
-		t.base = http.DefaultTransport
+	t.mu.Lock()
+	token := t.token
+	t.mu.Unlock()
+	request := req.Clone(req.Context())
+	request.Header.Set("Authorization", "Bearer "+token)
+	response, err := t.base.RoundTrip(request)
+	if err != nil || response.StatusCode != http.StatusUnauthorized || t.refresh == nil {
+		return response, err
 	}
-	return t.base.RoundTrip(clone)
+	if req.Body != nil && req.Body != http.NoBody && req.GetBody == nil {
+		return response, nil
+	}
+	newToken, err := t.refreshAfterUnauthorized(req.Context(), token)
+	if err != nil {
+		_ = response.Body.Close()
+		return nil, err
+	}
+	if newToken == "" {
+		return response, nil
+	}
+	retry := req.Clone(req.Context())
+	if req.GetBody != nil {
+		retry.Body, err = req.GetBody()
+		if err != nil {
+			return response, nil
+		}
+	}
+	_ = response.Body.Close()
+	retry.Header.Set("Authorization", "Bearer "+newToken)
+	return t.base.RoundTrip(retry)
+}
+
+func (t *authTransport) refreshAfterUnauthorized(ctx context.Context, rejected string) (string, error) {
+	if err := ctx.Err(); err != nil {
+		return "", err
+	}
+	t.mu.Lock()
+	if t.token != rejected {
+		token := t.token
+		t.mu.Unlock()
+		return token, ctx.Err()
+	}
+	pending := t.pending
+	if pending == nil {
+		pending = &tokenRefresh{done: make(chan struct{})}
+		t.pending = pending
+		// Let gh finish credential rotation even if every waiting request is cancelled.
+		go func() {
+			token := strings.TrimSpace(t.refresh())
+			t.mu.Lock()
+			if token != "" && token != rejected {
+				t.token = token
+				pending.token = token
+			}
+			t.pending = nil
+			close(pending.done)
+			t.mu.Unlock()
+		}()
+	}
+	t.mu.Unlock()
+	select {
+	case <-ctx.Done():
+		return "", ctx.Err()
+	case <-pending.done:
+		return pending.token, ctx.Err()
+	}
 }
 
 func isGitHubHost(host string) bool {

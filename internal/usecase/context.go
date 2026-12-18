@@ -82,6 +82,7 @@ type LaunchContext struct {
 	// NoticeScope is the scope a notice describes ("showing all branches"
 	// is about repo scope); empty is branch scope.
 	NoticeScope  LaunchScope
+	ErrorKind    APIErrorKind
 	ErrorMessage string
 	PerPage      int
 	Page         int

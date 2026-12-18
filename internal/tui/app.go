@@ -5357,7 +5357,7 @@ func (a App) launchStateBody(width int) (string, bool) {
 	switch ctx.State {
 	case usecase.LaunchStateError:
 		kind := empty.KindError
-		if ctx.Repo == "" {
+		if ctx.Repo == "" && ctx.ErrorKind != usecase.APIErrorAuth {
 			kind = empty.KindNoRepository
 		}
 		return empty.View(empty.Model{
