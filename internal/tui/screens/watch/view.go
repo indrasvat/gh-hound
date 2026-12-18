@@ -78,11 +78,18 @@ func ViewSize(m Model, width, height int) string {
 	}
 	lines = append(lines, foldLine(st, width))
 	start := 0
-	if m.Follow && len(m.State.Lines) > followTail {
-		start = len(m.State.Lines) - followTail
+	if m.Follow {
+		room := followTail
+		if m.Finished() && height > 0 {
+			room = max(height-len(lines), 0)
+		}
+		start = max(len(m.State.Lines)-room, 0)
 	}
 	visible := m.State.Lines[start:]
 	for index, line := range visible {
+		if m.Finished() && !m.ShowTimestamps {
+			line.Text = logs.StripTimestamp(line.Text)
+		}
 		lines = append(lines, logLine(st, line, width, !m.Finished() && index == len(visible)-1))
 	}
 	return strings.Join(lines, "\n")

@@ -1,1 +1,1 @@
-{"contains": ["009 17:43:46.200Z ##[error]Process completed", "error window · 2 of 9 lines"]}
+{"contains": ["009 ##[error]Process completed", "error window · 2 of 9 lines"], "forbid": ["17:43:46.200Z"]}

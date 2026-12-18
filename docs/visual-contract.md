@@ -118,15 +118,15 @@ Footer text must be generated from keymap data, not copied into renderers.
 |---|---|
 | welcome | ⏎ continue · ? help · q quit |
 | all_green | j/k move · s scope · ⏎ open · w watch · D dispatch · / filter · ? help |
-| runs_list | j/k · s scope · ⏎ open · ↻ rerun · ✗ cancel · l log · w watch · f status · / filter · ? |
+| runs_list | j/k · s scope · ⏎ open · r rerun · x cancel · l log · w watch · f status · / filter · ? |
 | runs_filter | ⏎ apply · ⎋ cancel · ctrl+u clear |
-| detail | ⏎ expand · w watch · ↻ rerun job · R rerun failed · ✗ cancel · ⎋ back · ? |
+| detail | ⏎ expand · w watch · r ↻ rerun job · R rerun failed · x ✗ cancel · ⎋ back · ? |
 | detail_never_ran | o browser · y copy URL · ⎋ back · ? |
-| failure | ↻ rerun failed · r rerun job · l full log · o browser · y copy excerpt |
-| watch | ✗ cancel · f follow · d debug · ⎋ detach |
+| failure | R rerun failed · r rerun job · l full log · o browser · y copy excerpt · t timestamps |
+| watch | x ✗ cancel · f follow · d debug · ⎋ detach |
 | watch_pending | ⎋ back |
-| watch_done | f follow · d debug · ⎋ detach |
-| watch_board | j/k move · ⏎ drill in · f follow worst · ✗ cancel · ⎋ back |
+| watch_done | t timestamps · f follow · d debug · ⎋ detach |
+| watch_board | j/k move · ⏎ drill in · f follow worst · x ✗ cancel · ⎋ back |
 | log | j/k scroll · g/G ends · / search · t time · n/N match · z/Z fold · c compact · ]/[ repeats · w wrap · ⎋ back |
 | log_search | type to search · ⏎ find · ⎋ cancel |
 | dispatch | ⏎ run · ⇥ next · ⎋ cancel |
@@ -143,6 +143,8 @@ Footer text must be generated from keymap data, not copied into renderers.
 | approvals overlay | j/k move · space pick · y open gate · n keep shut · c comment · ⎋ close |
 
 The toasts footer drops `r retry` when no visible toast can retry. At 80 columns the runs footer drops `s scope` first, then `f status`, `w watch` and `l log`; `/ filter` and `?` never drop.
+
+The failure footer drops `o browser` first when space is tight. Failure annotations use ▲ in warn for warnings, ◇ in info for notices, and ✗ in fail for failures. Repeated annotations share a row and workflow-command annotations omit the synthetic `.github` location. The failure excerpt and finished-watch tail hide runner timestamps by default, and `t` toggles them. A following finished watch fills the body with the newest log rows that fit.
 
 ## Breakpoints
 

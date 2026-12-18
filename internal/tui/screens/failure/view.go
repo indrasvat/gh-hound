@@ -42,6 +42,9 @@ func ViewSize(m Model, width, height int) string {
 	}
 	lines = append(lines, errorHeader(st, m, excerptRows, width))
 	for _, line := range m.Excerpt[:excerptRows] {
+		if !m.ShowTimestamps {
+			line.Text = logs.StripTimestamp(line.Text)
+		}
 		lines = append(lines, logLine(st, line, width))
 	}
 	if excerptRows == len(m.Excerpt) {
@@ -155,12 +158,22 @@ func annotationHeader(st styles, width int) string {
 }
 
 func annotationLine(st styles, annotation model.Annotation, width int) string {
-	line := annotation.StartLine
-	if line == 0 {
-		line = annotation.EndLine
+	glyph, color := icons.Neutral, st.info
+	switch annotation.Level {
+	case "failure":
+		glyph, color = icons.Failure, st.fail
+	case "warning":
+		glyph, color = icons.ActionRequired, st.warn
 	}
-	path := colorize(st.path, fmt.Sprintf("%s:%d", annotation.Path, line))
-	value := colorize(st.fail, icons.Failure) + " " + path + "  " + colorize(st.fgSoft, strings.Join(strings.Fields(annotation.Message), " "))
+	value := colorize(color, glyph) + " "
+	path := annotation.Path
+	if path != "" && path != ".github" {
+		if line := annotationLineNumber(annotation); line > 0 {
+			path = fmt.Sprintf("%s:%d", path, line)
+		}
+		value += colorize(st.path, path) + "  "
+	}
+	value += colorize(st.fgSoft, strings.Join(strings.Fields(annotation.Message), " "))
 	return fitANSI(value, width)
 }
 
@@ -290,14 +303,14 @@ func backgroundSafe(value string, width int, fg string, bg string) string {
 // styles are the theme's tokens as SGR sequences, resolved once per
 // frame so T recolours the failure view.
 type styles struct {
-	ok, run, fail, info, dim, fg, fgSoft, line2 string
-	path, surfaceBG, runTintBG                  string
+	ok, run, fail, warn, info, dim, fg, fgSoft, line2 string
+	path, surfaceBG, runTintBG                        string
 }
 
 func stylesFor(th theme.Theme) styles {
 	info := theme.Fg(th.Info)
 	return styles{
-		ok: theme.Fg(th.OK), run: theme.Fg(th.Run), fail: theme.Fg(th.Fail), info: info,
+		ok: theme.Fg(th.OK), run: theme.Fg(th.Run), fail: theme.Fg(th.Fail), warn: theme.Fg(th.Warn), info: info,
 		dim: theme.Fg(th.Dim), fg: theme.Fg(th.FG), fgSoft: theme.Fg(th.FGSoft), line2: theme.Fg(th.Line2),
 		path: info + sgrUnderline, surfaceBG: theme.Bg(th.Surface), runTintBG: theme.Bg(th.RunTint),
 	}

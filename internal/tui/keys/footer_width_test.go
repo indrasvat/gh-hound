@@ -6,6 +6,34 @@ import (
 	"unicode/utf8"
 )
 
+func TestFooterHintsNameTheirKeys(t *testing.T) {
+	keycaps := map[string]string{"enter": "⏎", "esc": "⎋", "tab": "⇥"}
+	displayKeys := map[string]string{}
+	for screen, bindings := range footerByScreen {
+		for _, binding := range bindings {
+			if binding.Display != "" {
+				parts := strings.Fields(binding.Display)
+				glyph := parts[len(parts)-1]
+				if other := displayKeys[glyph]; other != "" && other != binding.Key {
+					t.Errorf("%q labels %q and %q", glyph, other, binding.Key)
+				}
+				displayKeys[glyph] = binding.Key
+			}
+			if !binding.ShowInFooter {
+				continue
+			}
+			want := binding.Key
+			if cap := keycaps[want]; cap != "" {
+				want = cap
+			}
+			hint := ShortHelp(Layer{Bindings: []Binding{binding}})[0]
+			if key := strings.Fields(hint)[0]; key != want {
+				t.Errorf("%s: %q begins with %q, want %q", screen, hint, key, want)
+			}
+		}
+	}
+}
+
 func TestLogFooterFitsNarrowWidths(t *testing.T) {
 	full := FooterForScreen(ScreenLog)
 	if !strings.Contains(full, "c compact") {

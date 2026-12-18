@@ -122,10 +122,12 @@ func (a *Adapter) listScenarioRuns(advance bool) ([]model.Run, error) {
 	switch a.scenario {
 	case ScenarioGreen:
 		return []model.Run{greenRun(571), greenRun(570), greenRun(569)}, nil
-	case ScenarioFailing, ScenarioLogRefetch, ScenarioNoisy:
+	case ScenarioFailing, ScenarioLogRefetch, ScenarioNoisy, ScenarioFailureAnnotations:
 		run := greenRun(571)
 		run.Conclusion = model.ConclusionFailure
 		return []model.Run{run}, nil
+	case ScenarioWatchDone:
+		return []model.Run{greenRun(570)}, nil
 	case ScenarioRunning:
 		run := greenRun(571)
 		run.Status = model.StatusInProgress
@@ -194,6 +196,16 @@ func (a *Adapter) GetRun(_ context.Context, repo string, runID int64) (model.Run
 }
 
 func (a *Adapter) ListJobs(_ context.Context, _ string, runID int64) ([]model.Job, error) {
+	if a.scenario == ScenarioWatchDone {
+		j := job()
+		j.RunID, j.Conclusion, j.Steps[0].Conclusion = runID, model.ConclusionSuccess, model.ConclusionSuccess
+		return []model.Job{j}, nil
+	}
+	if a.scenario == ScenarioFailureAnnotations {
+		j := job()
+		j.Name, j.Steps[0].Name = "vulnerability scan", "Scan Go dependencies"
+		return []model.Job{j}, nil
+	}
 	if a.scenario == ScenarioLiveRun && runID == greenRun(liveRunNumber).ID {
 		return a.liveJobs(), nil
 	}
@@ -314,6 +326,9 @@ on:
 }
 
 func (a *Adapter) ListAnnotations(_ context.Context, _ string, j model.Job) ([]model.Annotation, error) {
+	if a.scenario == ScenarioFailureAnnotations {
+		return terminalFailureAnnotations(), nil
+	}
 	if a.scenario == ScenarioNeverRan {
 		return neverRanAnnotations(j.ID), nil
 	}
@@ -438,6 +453,12 @@ func (a *Adapter) ReviewPendingDeployments(_ context.Context, repo string, runID
 }
 
 func (a *Adapter) FetchJobLog(_ context.Context, _ string, jobID int64) (string, error) {
+	if a.scenario == ScenarioFailureAnnotations {
+		return terminalFailureLog, nil
+	}
+	if a.scenario == ScenarioWatchDone {
+		return terminalWatchLog(), nil
+	}
 	if a.scenario == ScenarioLiveRun && jobID >= liveLintJobID && jobID <= liveReportJobID {
 		return a.liveJobLog(jobID)
 	}

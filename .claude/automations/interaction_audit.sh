@@ -43,6 +43,7 @@ scenarios=(
   detail-artifact-download
   failure-log-refetch
   failure-actions
+  failure-timestamps
   log-search-fold
   log-search-input
   log-search-esc
@@ -76,6 +77,7 @@ scenarios=(
   watch-expired-log
   watch-failed-open
   watch-live-run
+  watch-done-timestamps
   detail-live-run
   detail-log-not-ready
   keymap-help
@@ -93,10 +95,12 @@ adapter_for() {
     watch-toggle | keymap-watch) printf 'running' ;;
     pack-board) printf 'pack' ;;
     failure-log-refetch) printf 'log_refetch' ;;
+    failure-timestamps) printf 'failure_annotations' ;;
     log-compact-* | log-range-search | log-match-grouped | log-fold-count | timejump-small | timejump-tiny) printf 'noisy' ;;
     failure-cut-scroll | failure-scroll-grow) printf 'failing' ;;
     watch-skipped-job | watch-expired-log | watch-failed-open) printf 'skipped_job' ;;
     watch-live-run | detail-live-run | detail-log-not-ready) printf 'live_run' ;;
+    watch-done-timestamps) printf 'watch_done' ;;
     *) printf 'failing' ;;
   esac
 }
@@ -127,6 +131,7 @@ keys_for() {
     detail-artifact-confirm) printf 'enter a enter' ;;
     detail-artifact-download) printf 'enter a d y' ;;
     failure-actions) printf 'enter enter' ;;
+    failure-timestamps) printf 'enter enter t' ;;
     failure-log-refetch) printf 'enter enter' ;;
     log-search-fold) printf 'enter enter l / t r a i l enter z' ;;
     log-search-input) printf 'enter enter l / t r a' ;;
@@ -157,6 +162,7 @@ keys_for() {
     watch-expired-log) printf 'w esc j w' ;;
     watch-failed-open) printf 'w esc j j w' ;;
     watch-live-run) printf 'w' ;;
+    watch-done-timestamps) printf 'w t' ;;
     detail-live-run) printf 'enter' ;;
     detail-log-not-ready) printf 'enter l' ;;
     log-range-search) printf 'enter l t 1 6 : 1 2 : 0 2 - 1 6 : 1 2 : 1 2 enter / r e q u e s t - i d enter' ;;
@@ -180,9 +186,11 @@ args_for() {
   esac
 }
 
-# config.toml for the scenarios that rehearse [keybindings].
+# config.toml for scenarios that need a pinned poll interval or keymap.
 config_for() {
   case "$1" in
+    # Keep the settled toast from racing this follow-footer capture.
+    pack-board) printf 'poll_min_ms = 30000\npoll_max_ms = 30000\n' ;;
     keymap-help) printf '[keybindings]\nhelp = "h"\n' ;;
     keymap-watch) printf '[keybindings]\ncancel = "c"\nfollow = "e"\n' ;;
     *) printf '' ;;
@@ -273,11 +281,13 @@ RUNNER
   sleep 0.1
   for key in $(keys_for "$scenario"); do
     send_key "$session" "$key"
-    case "$key" in
+    case "$scenario:$key" in
+      watch-done-timestamps:w)
+        shux pane wait-for -s "$session" -p "$pane" --text 'watch · CI #570' --timeout 8s >/dev/null ;;
       # enter opens detail and l fetches a log: let the load land, or the
       # next key reaches a screen it was not meant for. Bounded, since a
       # spinner never goes quiet.
-      enter | l) shux pane wait-settled "$pane" --quiet 150ms --timeout 2s >/dev/null || true ;;
+      *:enter | *:l) shux pane wait-settled "$pane" --quiet 150ms --timeout 2s >/dev/null || true ;;
       # Live screens (the hunt board polls a moving fake) keep the short
       # gap, or they move on before the capture.
       *) sleep 0.08 ;;
