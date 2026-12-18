@@ -186,9 +186,11 @@ args_for() {
   esac
 }
 
-# config.toml for the scenarios that rehearse [keybindings].
+# config.toml for scenarios that need a pinned poll interval or keymap.
 config_for() {
   case "$1" in
+    # Keep the settled toast from racing this follow-footer capture.
+    pack-board) printf 'poll_min_ms = 30000\npoll_max_ms = 30000\n' ;;
     keymap-help) printf '[keybindings]\nhelp = "h"\n' ;;
     keymap-watch) printf '[keybindings]\ncancel = "c"\nfollow = "e"\n' ;;
     *) printf '' ;;
