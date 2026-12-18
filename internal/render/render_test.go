@@ -42,7 +42,18 @@ func TestJSONRendererMatchesAppendixBShape(t *testing.T) {
 
 func TestJSONRendererMatchesGoldenFixture(t *testing.T) {
 	var out bytes.Buffer
-	if err := Write(&out, FormatJSON, fixtureResult()); err != nil {
+	result := fixtureResult()
+	skipped := result.Runs[0]
+	skipped.ID--
+	skipped.RunNumber--
+	skipped.CreatedAt = skipped.CreatedAt.Add(-time.Minute)
+	skipped.HTMLURL = "https://github.com/indrasvat/gh-ghent/actions/runs/30433641"
+	skipped.Verdict = ""
+	skipped.Triage = "skipped"
+	skipped.TriageCommand = "gh hound runs -R 'indrasvat/gh-ghent' --run 30433641 --json"
+	skipped.Failed = []Failure{}
+	result.Runs = append(result.Runs, skipped)
+	if err := Write(&out, FormatJSON, result); err != nil {
 		t.Fatalf("Write JSON returned error: %v", err)
 	}
 	if os.Getenv("UPDATE_GOLDEN") == "1" {

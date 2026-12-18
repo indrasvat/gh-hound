@@ -50,7 +50,7 @@ An empty branch-scoped `runs[]` can mean the wrong target. If `diagnostic.kind` 
 
 ## Fix Loop
 
-1. `runs --json` exits `1`: on `verdict: code`, read `runs[].failed[]` (`job`, `step`, `exit_code`, `annotations[]`, `log_excerpt`). On `never_ran` or `infra`, do not edit code: report the `reason`, or rerun an `infra` run.
+1. `runs --json` exits `1`: on `verdict: code`, read `runs[].failed[]` (`job`, `step`, `exit_code`, `annotations[]`, `log_excerpt`). On `never_ran` or `infra`, do not edit code: report the `reason`, or rerun an `infra` run. If `triage: skipped` leaves the cause unknown, use `triage_command` for the exact run.
 2. Flaky or real? `flakes --json`. If `flaky`, `rerun --failed-only`. Otherwise fix it.
 3. Who broke it? `diff --json` gives the last green and first bad runs, with the suspect commits.
 4. Pending or slow? `queue --run <id> --json` for blockers, `pace --run <id> --json` for ETA and slow steps.

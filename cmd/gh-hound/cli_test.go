@@ -712,7 +712,7 @@ func TestRunsJSONNamesWhyEachRedRunIsRed(t *testing.T) {
 		}
 		return code, runs
 	}
-	code, runs := run("--all")
+	code, runs := run("--all", "--triage", "30")
 	if code != 1 {
 		t.Fatalf("--all exit = %d, want 1: a code failure is listed beside the held runs", code)
 	}
@@ -747,6 +747,14 @@ func TestRunsJSONNamesWhyEachRedRunIsRed(t *testing.T) {
 	}
 	if seen != len(want) {
 		t.Fatalf("saw %d of %d runs", seen, len(want))
+	}
+
+	_, skipped := run("--all", "--triage", "0")
+	for _, r := range skipped {
+		if r["run_number"] == float64(9401) &&
+			(r["triage"] != "skipped" || r["verdict"] != "never_ran" || r["reason"] != "blocked_by_policy") {
+			t.Fatalf("skipping triage lost the verdict from run fields: %v", r)
+		}
 	}
 
 	code, runs = run("--run", "30448812")

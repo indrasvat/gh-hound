@@ -15,6 +15,7 @@ Later layers win: a flag you pass beats its variable, and a variable beats the f
 default_scope = "branch" # branch | repo
 auto_watch = false
 per_page = 30
+triage_limit = 5        # red runs triaged per structured runs listing (0-100)
 diff_max_pages = 10     # history pages (x100 runs) the diff scan may walk
 watch_group_max = 10    # runs one hunt board watches (1-50)
 flake_window = 50       # recent runs the flake scan reads per workflow+branch
@@ -27,6 +28,8 @@ welcome = true          # show the welcome banner on launch
 poll_min_ms = 2000      # fastest live poll (1-3600000)
 poll_max_ms = 30000     # slowest live poll (1-3600000)
 ```
+
+`triage_limit` sets how many of the newest red runs in a structured listing get jobs, logs, and annotations. `runs --triage N` overrides `HOUND_TRIAGE_LIMIT` and the config file. Use `0` for a listing with no failure detail requests. `runs --run <id>` still inspects the full run.
 
 `diff_max_pages` bounds the regression scan behind `gh hound diff` and the TUI trail screen: at most `diff_max_pages` pages of 100 runs are read before the hound declares the trail cold (an `inconclusive` verdict, never a hang). Accepted range 1-100.
 
@@ -76,6 +79,7 @@ A key is one printable character. Navigation keys and keys that in-screen hints 
 | `HOUND_REPO` | Repository override, higher priority than `GH_REPO` |
 | `HOUND_BRANCH` | Branch/ref override |
 | `HOUND_STATUS` | Runs filter, such as `failure` or `in_progress` |
+| `HOUND_TRIAGE_LIMIT` | Red runs triaged per structured listing (default 5); `runs --triage` wins |
 | `HOUND_ACTOR` | Runs started by a login, or `@me` for the authenticated user; `--actor` wins, and `--run` ignores it |
 | `HOUND_ALL` | Show all branches when true |
 | `HOUND_DIFF_MAX_PAGES` | Page budget for the `diff` regression scan (default 10) |

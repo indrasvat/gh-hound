@@ -31,6 +31,7 @@ type Config struct {
 	AutoWatch    bool
 	Welcome      bool
 	PerPage      int
+	TriageLimit  int
 	// DiffMaxPages bounds the regression scan's history walk (pages of
 	// 100 runs). Hitting the cap yields an inconclusive verdict.
 	DiffMaxPages int
@@ -68,6 +69,7 @@ type Overrides struct {
 	AutoWatch     *bool
 	Welcome       *bool
 	PerPage       *int
+	TriageLimit   *int
 	DiffMaxPages  *int
 	WatchGroupMax *int
 	Theme         *Theme
@@ -86,6 +88,7 @@ type fileConfig struct {
 	AutoWatch     *bool             `toml:"auto_watch"`
 	Welcome       *bool             `toml:"welcome"`
 	PerPage       *int              `toml:"per_page"`
+	TriageLimit   *int              `toml:"triage_limit"`
 	DiffMaxPages  *int              `toml:"diff_max_pages"`
 	WatchGroupMax *int              `toml:"watch_group_max"`
 	Theme         *string           `toml:"theme"`
@@ -110,6 +113,7 @@ func Default() Config {
 		AutoWatch:     false,
 		Welcome:       true,
 		PerPage:       30,
+		TriageLimit:   5,
 		DiffMaxPages:  10,
 		WatchGroupMax: 10,
 		Theme:         ThemeBramble,
@@ -162,6 +166,9 @@ func (c Config) Validate() error {
 	}
 	if c.PerPage < 1 || c.PerPage > 100 {
 		return fmt.Errorf("per_page must be between 1 and 100, got %d", c.PerPage)
+	}
+	if c.TriageLimit < 0 || c.TriageLimit > 100 {
+		return fmt.Errorf("triage_limit must be between 0 and 100, got %d", c.TriageLimit)
 	}
 	if c.DiffMaxPages < 1 || c.DiffMaxPages > 100 {
 		return fmt.Errorf("diff_max_pages must be between 1 and 100, got %d", c.DiffMaxPages)
@@ -272,6 +279,9 @@ func loadFile(path string, cfg *Config) error {
 	if fc.PerPage != nil {
 		cfg.PerPage = *fc.PerPage
 	}
+	if fc.TriageLimit != nil {
+		cfg.TriageLimit = *fc.TriageLimit
+	}
 	if fc.DiffMaxPages != nil {
 		cfg.DiffMaxPages = *fc.DiffMaxPages
 	}
@@ -332,6 +342,13 @@ func applyEnv(lookup func(string) (string, bool), cfg *Config) error {
 			return fmt.Errorf("parse HOUND_PER_PAGE: %w", err)
 		}
 		cfg.PerPage = parsed
+	}
+	if value, ok := lookup("HOUND_TRIAGE_LIMIT"); ok {
+		parsed, err := strconv.Atoi(value)
+		if err != nil {
+			return fmt.Errorf("parse HOUND_TRIAGE_LIMIT: %w", err)
+		}
+		cfg.TriageLimit = parsed
 	}
 	if value, ok := lookup("HOUND_DIFF_MAX_PAGES"); ok {
 		parsed, err := strconv.Atoi(value)
@@ -414,6 +431,9 @@ func applyOverrides(overrides Overrides, cfg *Config) {
 	}
 	if overrides.PerPage != nil {
 		cfg.PerPage = *overrides.PerPage
+	}
+	if overrides.TriageLimit != nil {
+		cfg.TriageLimit = *overrides.TriageLimit
 	}
 	if overrides.DiffMaxPages != nil {
 		cfg.DiffMaxPages = *overrides.DiffMaxPages
