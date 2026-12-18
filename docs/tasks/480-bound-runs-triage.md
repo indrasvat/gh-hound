@@ -4,7 +4,7 @@ A 30-run failure listing can read jobs, full logs, and annotations for every run
 
 ## Decisions
 
-- Select the newest five red runs by creation time by default. Use run ID to break ties and preserve the listing's display order.
+- Select the newest five red runs that need job details by creation time by default. Use run ID to break ties and preserve the listing's display order.
 - Expose the limit through `triage_limit`, `HOUND_TRIAGE_LIMIT`, and `runs --triage N` in increasing precedence. Zero disables list triage.
 - Emit `triage: "skipped"` and `triage_command` for older red runs. Preserve GitHub's conclusion, any verdict available from the run fields, and an empty `failed[]`.
 - Keep full triage for an exact run and its selected attempt.
@@ -19,3 +19,5 @@ A 30-run failure listing can read jobs, full logs, and annotations for every run
 ## Found Along The Way
 
 The existing verdict fixture needs a larger explicit limit to test every verdict on one page. The new default intentionally omits job-derived verdicts outside the triage budget.
+
+The review found that held and unstartable runs crowded older job failures out of the budget. Run-field verdicts now need no slot or follow-up command.

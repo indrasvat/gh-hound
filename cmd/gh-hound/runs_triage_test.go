@@ -71,10 +71,32 @@ func TestRunsExactTriageWithListingDisabled(t *testing.T) {
 	assertFullTriage(t, runs[0])
 }
 
+func TestRunFieldVerdictsDoNotSpendTriageBudget(t *testing.T) {
+	github := redTriagePage()
+	github.runs = github.runs[:7]
+	for i := 1; i < len(github.runs); i++ {
+		github.runs[i].Conclusion = model.ConclusionStartupFailure
+		github.runs[i].Event = "pull_request_target"
+	}
+	env := map[string]string{"XDG_CONFIG_HOME": t.TempDir()}
+	runs := runTriageJSON(t, github, env, "--all")
+	if len(runs) != 7 || github.listJobs != 1 || github.fetchJobLog != 1 {
+		t.Fatalf("runs=%d, jobs requests=%d, log fetches=%d, want 7/1/1", len(runs), github.listJobs, github.fetchJobLog)
+	}
+	assertFullTriage(t, runs[0])
+	for _, run := range runs[1:] {
+		if run.Verdict != "never_ran" || run.Reason != "blocked_by_policy" ||
+			run.Triage != "" || run.TriageCommand != "" || len(run.Failed) != 0 {
+			t.Fatalf("run fields already give the full verdict: %+v", run)
+		}
+	}
+}
+
 type runTriageJSONRow struct {
 	ID            int64  `json:"id"`
 	Conclusion    string `json:"conclusion"`
 	Verdict       string `json:"verdict"`
+	Reason        string `json:"reason"`
 	Triage        string `json:"triage"`
 	TriageCommand string `json:"triage_command"`
 	Failed        []struct {

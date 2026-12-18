@@ -12,7 +12,7 @@ Artifacts: `gh hound artifacts` lists `{id, name, size_in_bytes, expired, expire
 
 Caches: `gh hound caches` reports `usage` (`active_size_in_bytes`, `active_count`, `cap_bytes` — the repo's configured storage limit, 10 GB by default; usage can exceed it because eviction lags) plus `caches[]` (`id`, `key`, `ref`, `size_in_bytes`, `last_accessed_at`, `created_at`). When CI suddenly slows, check the kennel: usage near `cap_bytes` means LRU eviction is thrashing your keys. Evict with `--delete-id <id>` or `--delete-key <key> [--ref <ref>]` (reports `deleted.deleted_count`). Exit `0` deleted or listed, `2` anything else with typed `error.kind` (`not_found` when nothing matched). The default `runs` path never touches the cache API.
 
-`runs` fully triages the five newest red runs per page by default. Set `runs --triage N`, `HOUND_TRIAGE_LIMIT`, or config `triage_limit` (0–100). A red run past that limit has `triage: "skipped"` and an empty `failed[]`. Follow `triage_command` for full triage of that run through `runs --run <id>`.
+`runs` fully triages the five newest red runs per page that need job details by default. Runs whose run fields establish `never_ran` use no slot. Set `runs --triage N`, `HOUND_TRIAGE_LIMIT`, or config `triage_limit` (0–100). A red run past that limit has `triage: "skipped"` and an empty `failed[]`. Follow `triage_command` for full triage of that run through `runs --run <id>`.
 
 Triage degrades per job. When a job log has expired, `log_excerpt` is empty and `exit_code` falls back to `1`. Every failed job still carries `job`, `step`, and `annotations`. On a red run with empty `failed[]` and neither `triage` nor `verdict`, fall back to `html_url` because job details could not be listed.
 

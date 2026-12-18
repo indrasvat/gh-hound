@@ -749,14 +749,6 @@ func TestRunsJSONNamesWhyEachRedRunIsRed(t *testing.T) {
 		t.Fatalf("saw %d of %d runs", seen, len(want))
 	}
 
-	_, skipped := run("--all", "--triage", "0")
-	for _, r := range skipped {
-		if r["run_number"] == float64(9401) &&
-			(r["triage"] != "skipped" || r["verdict"] != "never_ran" || r["reason"] != "blocked_by_policy") {
-			t.Fatalf("skipping triage lost the verdict from run fields: %v", r)
-		}
-	}
-
 	code, runs = run("--run", "30448812")
 	if code != 3 || runs[0]["reason"] != "awaiting_approval" {
 		t.Fatalf("held run exit = %d reason = %v, want 3 awaiting_approval", code, runs[0]["reason"])

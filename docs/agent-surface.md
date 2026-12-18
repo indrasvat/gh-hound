@@ -297,7 +297,7 @@ Each run includes:
 - `actor` (who started the run) and `triggering_actor` (who started its latest attempt — different after a re-run by someone else). Both are always present; an empty string means GitHub reported none.
 - `failed[]` entries with `job`, `step`, `exit_code`, `annotations[]`, `log_excerpt`, and — when the job log has repeating lines — `repeats[]`.
 - On a red run, `verdict` says why it is red and `reason` names the cause. A verdict that needs job details is absent when those details are unavailable. `conclusion` stays exactly as GitHub reports it.
-- A `runs` listing fully triages the newest five red runs on the page by default. Adjust the limit with `runs --triage N`, `HOUND_TRIAGE_LIMIT`, or `triage_limit` in config. Older red runs carry `triage: "skipped"`, an empty `failed[]`, and any verdict and reason established by run fields. Run their `triage_command` to inspect an exact run, which always gets full triage. `--triage 0` skips all listing triage.
+- A `runs` listing fully triages the newest five red runs on the page that need job details by default. Runs already classified as `never_ran` from their run fields keep their verdict and use no slot. Adjust the limit with `runs --triage N`, `HOUND_TRIAGE_LIMIT`, or `triage_limit` in config. Red runs past that limit carry `triage: "skipped"` and an empty `failed[]`. Follow their `triage_command` to inspect an exact run, which always gets full triage. `--triage 0` skips all listing triage.
 
 | `verdict` | `reason` | Means | Agent action | Exit |
 |---|---|---|---|---|

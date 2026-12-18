@@ -2810,13 +2810,13 @@ func approveHeldRuns(ctx context.Context, service usecase.ActionService, repo st
 // --all listing stays fast without hammering the API.
 const triageWorkers = 4
 
-// attachFailures fills failed[] for the newest red runs in place. A triage
+// attachFailures fills failed[] for the newest red runs that need job data. A triage
 // error leaves that run's failed[] empty instead of failing the whole
 // listing; the run conclusion and exit code still signal the failure.
 func attachFailures(ctx context.Context, triage usecase.TriageService, repo string, runs []model.Run, out []render.Run, limit int) {
 	var red []int
 	for i, run := range runs {
-		if run.Conclusion.Failing() {
+		if run.Conclusion.Failing() && out[i].Verdict != string(model.VerdictNeverRan) {
 			red = append(red, i)
 		}
 	}

@@ -29,7 +29,7 @@ poll_min_ms = 2000      # fastest live poll (1-3600000)
 poll_max_ms = 30000     # slowest live poll (1-3600000)
 ```
 
-`triage_limit` sets how many of the newest red runs in a structured listing get jobs, logs, and annotations. `runs --triage N` overrides `HOUND_TRIAGE_LIMIT` and the config file. Use `0` for a listing with no failure detail requests. `runs --run <id>` still inspects the full run.
+`triage_limit` sets how many of the newest red runs in a structured listing get jobs, logs, and annotations. Runs already classified as `never_ran` from their run fields use no slot. `runs --triage N` overrides `HOUND_TRIAGE_LIMIT` and the config file. When set, the environment variable must parse as an integer. Use `0` for a listing with no failure detail requests. `runs --run <id>` still inspects the full run.
 
 `diff_max_pages` bounds the regression scan behind `gh hound diff` and the TUI trail screen: at most `diff_max_pages` pages of 100 runs are read before the hound declares the trail cold (an `inconclusive` verdict, never a hang). Accepted range 1-100.
 
