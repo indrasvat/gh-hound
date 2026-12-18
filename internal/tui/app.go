@@ -1103,9 +1103,17 @@ func RenderFixtureSize(screen string, width, height int) string {
 		m := sampleDetailModel().Update(detail.KeyMsg{Key: "a"})
 		return frameViewSize(app.theme, "hound", "CI #571 › fix/parser", "artifacts", detail.ViewSize(m, bodyWidth, bodyHeight(height)), keys.FooterForScreen(keys.ScreenDetail), width, height, true)
 	case "failure":
-		return frameViewSize(app.theme, "hound", "build › failed step", "exit 1", failure.ViewSize(sampleFailureModel(), bodyWidth, bodyHeight(height)), keys.FooterForScreen(keys.ScreenFailure), width, height, true)
+		return frameViewSize(app.theme, "hound", "build › failed step", "exit 1", failure.ViewSize(sampleFailureModel(), bodyWidth, bodyHeight(height)), keys.FooterForScreenWidth(keys.ScreenFailure, max(width, minFrameWidth)-2), width, height, true)
+	case "failure-annotations":
+		app.failure = sampleFailureAnnotations()
+		app.routes = []Route{RouteRuns, RouteDetail, RouteFailure}
+		return app.ViewSize(width, height)
 	case "watch":
 		return frameViewSize(app.theme, "hound", "CI #570", "streaming · follow ●", watch.View(sampleWatchModel(), bodyWidth), keys.FooterForScreen(keys.ScreenWatch), width, height, true)
+	case "watch-done":
+		app.watch = sampleFinishedWatch()
+		app.routes = []Route{RouteRuns, RouteWatch}
+		return app.ViewSize(width, height)
 	case "all_green-pace":
 		return frameViewSize(app.theme, "hound", "⎇ branch main · @indrasvat", "◔ 4,981/5k live", runs.View(samplePaceAllGreenModel(), bodyWidth, time.Now()), keys.FooterForScreen(keys.ScreenAllGreen), width, height, true)
 	case "detail-pace", "detail-pace-thin":
@@ -1288,7 +1296,7 @@ func RenderInteractionFixtureSize(scenario string, width, height int) string {
 		for _, key := range []string{"l", "y", "o", "r", "R"} {
 			m = m.Update(failure.KeyMsg{Key: key})
 		}
-		return frameViewSize(app.theme, "hound", "build › failed step", "actions queued", failure.ViewSize(m, bodyWidth, bodyHeight(height)), keys.FooterForScreen(keys.ScreenFailure), width, height, true)
+		return frameViewSize(app.theme, "hound", "build › failed step", "actions queued", failure.ViewSize(m, bodyWidth, bodyHeight(height)), keys.FooterForScreenWidth(keys.ScreenFailure, max(width, minFrameWidth)-2), width, height, true)
 	case "log-search-fold":
 		m := sampleLogModel()
 		for _, key := range []string{"/", "t", "r", "a", "i", "l", "enter", "z"} {
@@ -2537,7 +2545,7 @@ func (a App) updateWatch(msg KeyMsg) (App, bool) {
 	case watch.IntentDetach:
 		a.PopRoute()
 	}
-	return a, watchHandled(msg.Key) || before.Follow != a.watch.Follow || before.Debug != a.watch.Debug || a.watch.Intent.Kind != watch.IntentNone
+	return a, watchHandled(msg.Key) || before.ShowTimestamps != a.watch.ShowTimestamps || a.watch.Intent.Kind != watch.IntentNone
 }
 
 func (a App) updateDispatch(msg KeyMsg) (App, bool) {
@@ -3594,8 +3602,46 @@ func (a App) applyWatchRefresh(run model.Run, resolved watch.Model, err error) A
 	a.clearRouteError(RouteWatch)
 	a.refreshCount++
 	resolved.Follow, resolved.Debug = a.watch.Follow, a.watch.Debug
-	a.watch = resolved
+	resolved.ShowTimestamps = a.watch.ShowTimestamps
+	a = a.setWatch(resolved)
 	a.pollInterval = nextPollIntervalForRuns([]model.Run{resolved.State.Run}, a.pollInterval, a.config)
+	return a
+}
+
+// setWatch publishes a terminal snapshot to the screens under the watch.
+// A run ID can be reused by a rerun; keep any newer attempt already known.
+func (a App) setWatch(resolved watch.Model) App {
+	a.watch = resolved
+	run := resolved.State.Run
+	if run.ID == 0 || !resolved.Finished() {
+		return a
+	}
+	matches := func(prior model.Run) bool {
+		return prior.ID == run.ID && prior.RunAttempt <= run.RunAttempt &&
+			(prior.RunAttempt < run.RunAttempt || !prior.UpdatedAt.After(run.UpdatedAt))
+	}
+	update := func(rows []model.Run) []model.Run {
+		if i := slices.IndexFunc(rows, matches); i >= 0 {
+			rows = slices.Clone(rows)
+			rows[i] = run
+		}
+		return rows
+	}
+	selected, _ := a.runs.SelectedRun()
+	a.runs.Context.Runs = update(a.runs.Context.Runs)
+	a.runs.Context.BranchRuns = update(a.runs.Context.BranchRuns)
+	a.runs.Context.RepoRuns = update(a.runs.Context.RepoRuns)
+	a.runs.Selected = indexOfRun(a.runs.FilteredRuns(), selected.ID)
+	if slices.Contains(a.routes, RouteWatchBoard) && slices.ContainsFunc(a.board.Runs, matches) {
+		a.board = a.board.WithRuns(update(a.board.Runs))
+	}
+	if matches(a.detail.Run) {
+		a.detail.Run = run
+		a.detail = a.detail.WithJobs(resolved.State.Jobs).WithPendingDeployments(nil)
+		a.detailLoaded = true
+		a.detailGen++
+		a.clearRouteError(RouteDetail)
+	}
 	return a
 }
 
@@ -3956,8 +4002,7 @@ func (a App) loadWatch(run model.Run) App {
 			if err != nil {
 				return app.failWatch(err)
 			}
-			app.watch = resolved
-			return app
+			return app.setWatch(resolved)
 		}
 	})
 }
@@ -4247,8 +4292,7 @@ func (a App) attachDispatchWatch(request ActionRequest, result usecase.ActionRes
 			if err != nil {
 				return app.dropDispatchScent(err)
 			}
-			app.watch = resolved
-			return app
+			return app.setWatch(resolved)
 		}
 	})
 	return a.routeToWatchFromDispatch()
@@ -4306,8 +4350,7 @@ func (a App) attachRerunWatch(run model.Run) App {
 			if err != nil {
 				return app.failWatch(err)
 			}
-			app.watch = resolved
-			return app
+			return app.setWatch(resolved)
 		}
 	})
 	if a.Route() != RouteWatch {
@@ -4614,7 +4657,7 @@ func detailHandled(key string) bool {
 
 func failureHandled(key string) bool {
 	switch key {
-	case "l", "y", "o", "r", "R", "tab", "j", "k", "down", "up", "enter", "esc":
+	case "l", "y", "o", "r", "R", "t", "tab", "j", "k", "down", "up", "enter", "esc":
 		return true
 	default:
 		return false
@@ -5775,10 +5818,12 @@ func sampleFailureModel() failure.Model {
 		Annotations: []model.Annotation{{
 			Path:      "internal/parser/lexer.go",
 			StartLine: 142,
+			Level:     "failure",
 			Message:   "identifier lexer drops trailing underscore",
 		}, {
 			Path:      "internal/parser/lexer_test.go",
 			StartLine: 88,
+			Level:     "failure",
 			Message:   "FAIL TestLexIdent/trailing_underscore",
 		}},
 	}
@@ -5798,6 +5843,36 @@ func sampleLogModel() logscreen.Model {
 		"##[error]Process completed with exit code 1",
 	}, "\n"))
 	return logscreen.NewModel(doc, 1, 6)
+}
+
+func sampleFailureAnnotations() failure.Model {
+	report := sampleFailureModel().Report
+	report.Job.Name = "vulnerability scan"
+	report.Job.Steps[0].Name = "Scan Go dependencies"
+	warning := model.Annotation{
+		Level: "warning", Path: ".github", StartLine: 273,
+		Message: "internal/settings/settings.go:273: using a deprecated option",
+	}
+	report.Annotations = []model.Annotation{warning, warning}
+	report.Log = logs.Parse(strings.Join([]string{
+		"2026-12-18T17:42:53.1142190Z govulncheck ./...",
+		"2026-12-18T17:42:53.1142200Z potential vulnerability in internal/settings/settings.go:273",
+		"2026-12-18T17:42:53.1142210Z ##[error]dependency called from internal/settings/config.go:155",
+		"2026-12-18T17:42:53.1142220Z ##[error]Process completed with exit code 1",
+	}, "\n"))
+	return failure.NewModel("example/anvaya", 5, report)
+}
+
+func sampleFinishedWatch() watch.Model {
+	m := sampleWatchModel()
+	m.State.Run.Status, m.State.Run.Conclusion = model.StatusCompleted, model.ConclusionSuccess
+	m.State.Elapsed = "4m26s"
+	var rows []string
+	for i := range 64 {
+		rows = append(rows, fmt.Sprintf("2026-12-18T17:43:02.%07dZ ok    example/release/check%02d 0.214s", i, i+1))
+	}
+	m.State.Lines = logs.Parse(strings.Join(rows, "\n")).Lines
+	return m
 }
 
 func sampleWatchModel() watch.Model {

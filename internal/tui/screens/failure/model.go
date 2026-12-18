@@ -38,13 +38,14 @@ type Intent struct {
 }
 
 type Model struct {
-	Repo       string
-	RunID      int64
-	Report     usecase.FailureReport
-	Offset     int
-	Excerpt    []logs.Line
-	TotalLines int
-	Intent     Intent
+	Repo           string
+	RunID          int64
+	Report         usecase.FailureReport
+	Offset         int
+	Excerpt        []logs.Line
+	TotalLines     int
+	Intent         Intent
+	ShowTimestamps bool
 
 	// Flake is the scent panel: the failing job's non-clean verdict,
 	// nil until the async scan lands (or when the trail is clean).
@@ -67,6 +68,7 @@ type Model struct {
 func NewModel(repo string, runID int64, report usecase.FailureReport) Model {
 	offset := report.Log.Failure.StartLine
 	excerpt := excerptFrom(report.Log.Failure.Lines, offset, 5)
+	report.Annotations = uniqueAnnotations(report.Annotations)
 	return Model{
 		Repo:       repo,
 		RunID:      runID,
@@ -75,6 +77,30 @@ func NewModel(repo string, runID int64, report usecase.FailureReport) Model {
 		Excerpt:    excerpt,
 		TotalLines: len(report.Log.Lines),
 	}
+}
+
+func uniqueAnnotations(annotations []model.Annotation) []model.Annotation {
+	type identity struct {
+		level, path, message string
+		line                 int
+	}
+	seen := make(map[identity]struct{}, len(annotations))
+	var unique []model.Annotation
+	for _, annotation := range annotations {
+		key := identity{annotation.Level, annotation.Path, annotation.Message, annotationLineNumber(annotation)}
+		if _, exists := seen[key]; !exists {
+			seen[key] = struct{}{}
+			unique = append(unique, annotation)
+		}
+	}
+	return unique
+}
+
+func annotationLineNumber(annotation model.Annotation) int {
+	if annotation.StartLine != 0 {
+		return annotation.StartLine
+	}
+	return annotation.EndLine
 }
 
 // WithFlake attaches the scent panel once the async verdict lands.
@@ -102,6 +128,8 @@ func (m Model) Update(msg KeyMsg) Model {
 		m.Intent = m.intent(IntentRerunJob)
 	case "R":
 		m.Intent = m.intent(IntentRerunFailed)
+	case "t":
+		m.ShowTimestamps = !m.ShowTimestamps
 	case "tab":
 		if _, evidenceRows := m.drawn(); evidenceRows > 0 {
 			m.PanelFocus = !m.PanelFocus

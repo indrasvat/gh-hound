@@ -1,0 +1,1 @@
+{"contains":["vulnerability scan","▲ internal/settings/settings.go:273: using a deprecated option","002 potential vulnerability in internal/settings/settings.go:273","dependency called from internal/settings/config.go:155","t timestamps"],"forbid":[".github:273","2026-12-18T17:42"]}

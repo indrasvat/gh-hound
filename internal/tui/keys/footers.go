@@ -56,15 +56,15 @@ var footerByScreen = map[Screen][]Binding{
 		{Key: "/", Action: "filter", Help: "filter", ShowInFooter: true},
 		{Key: "?", Action: "help", Help: "help", ShowInFooter: true},
 	},
-	// At 80 columns the full footer is 86 cells: s scope drops first (the
+	// At 80 columns s scope drops first (the
 	// notices that need it say "s scope" themselves); / filter and ?
 	// never drop.
 	ScreenRunsList: {
 		{Key: "j/k", Action: "move", Help: "", ShowInFooter: true, Keep: 3},
 		{Key: "s", Action: "scope", Help: "scope", ShowInFooter: true, Keep: 1},
 		{Key: "enter", Display: "⏎", Action: "open", Help: "open", ShowInFooter: true, Keep: 4},
-		{Key: "r", Display: "↻", Action: "rerun", Help: "rerun", ShowInFooter: true, Keep: 3},
-		{Key: "x", Display: "✗", Action: "cancel", Help: "cancel", ShowInFooter: true, Keep: 3},
+		{Key: "r", Display: "r ↻", Action: "rerun", Help: "rerun", ShowInFooter: true, Keep: 3},
+		{Key: "x", Display: "x ✗", Action: "cancel", Help: "cancel", ShowInFooter: true, Keep: 3},
 		{Key: "R", Action: "rerun_failed", Help: "rerun failed", ShowInFooter: false},
 		{Key: "X", Action: "force_cancel", Help: "force cancel", ShowInFooter: false},
 		{Key: "l", Action: "logs", Help: "log", ShowInFooter: true, Keep: 2},
@@ -88,9 +88,9 @@ var footerByScreen = map[Screen][]Binding{
 	ScreenDetail: {
 		{Key: "enter", Display: "⏎", Action: "expand", Help: "expand", ShowInFooter: true},
 		{Key: "w", Action: "watch", Help: "watch", ShowInFooter: true},
-		{Key: "r", Display: "↻", Action: "rerun_job", Help: "rerun job", ShowInFooter: true},
+		{Key: "r", Display: "r ↻", Action: "rerun_job", Help: "rerun job", ShowInFooter: true},
 		{Key: "R", Action: "rerun_failed", Help: "rerun failed", ShowInFooter: true},
-		{Key: "x", Display: "✗", Action: "cancel", Help: "cancel", ShowInFooter: true},
+		{Key: "x", Display: "x ✗", Action: "cancel", Help: "cancel", ShowInFooter: true},
 		{Key: "X", Action: "force_cancel", Help: "force cancel", ShowInFooter: false},
 		{Key: "A", Action: "approve", Help: "review the gate or approve a held run", ShowInFooter: false},
 		// In-pane hint line advertises these contextually; the static
@@ -111,11 +111,12 @@ var footerByScreen = map[Screen][]Binding{
 		{Key: "?", Action: "help", Help: "", ShowInFooter: true},
 	},
 	ScreenFailure: {
-		{Key: "R", Display: "↻", Action: "rerun_failed", Help: "rerun failed", ShowInFooter: true},
-		{Key: "r", Action: "rerun_job", Help: "rerun job", ShowInFooter: true},
-		{Key: "l", Action: "full_log", Help: "full log", ShowInFooter: true},
-		{Key: "o", Action: "browser", Help: "browser", ShowInFooter: true},
-		{Key: "y", Action: "copy_excerpt", Help: "copy excerpt", ShowInFooter: true},
+		{Key: "R", Action: "rerun_failed", Help: "rerun failed", ShowInFooter: true, Keep: 3},
+		{Key: "r", Action: "rerun_job", Help: "rerun job", ShowInFooter: true, Keep: 2},
+		{Key: "l", Action: "full_log", Help: "full log", ShowInFooter: true, Keep: KeepAlways},
+		{Key: "o", Action: "browser", Help: "browser", ShowInFooter: true, Keep: 1},
+		{Key: "y", Action: "copy_excerpt", Help: "copy excerpt", ShowInFooter: true, Keep: 2},
+		{Key: "t", Action: "timestamps", Help: "timestamps", ShowInFooter: true, Keep: KeepAlways},
 		// The in-pane hint advertises these contextually once the
 		// flake panel lands; the static footer stays truthful for
 		// failures without a scent (artifacts precedent on detail).
@@ -123,7 +124,7 @@ var footerByScreen = map[Screen][]Binding{
 		{Key: "j/k", Action: "scroll", Help: "scroll excerpt / evidence", ShowInFooter: false},
 	},
 	ScreenWatch: {
-		{Key: "x", Display: "✗", Action: "cancel", Help: "cancel", ShowInFooter: true},
+		{Key: "x", Display: "x ✗", Action: "cancel", Help: "cancel", ShowInFooter: true},
 		{Key: "f", Action: "follow", Help: "follow", ShowInFooter: true},
 		{Key: "d", Action: "debug", Help: "debug", ShowInFooter: true},
 		{Key: "p", Action: "pace_toggle", Help: "pace (ETA, slow marks)", ShowInFooter: false},
@@ -131,6 +132,7 @@ var footerByScreen = map[Screen][]Binding{
 	},
 	// The run has finished: nothing to cancel.
 	ScreenWatchDone: {
+		{Key: "t", Action: "timestamps", Help: "timestamps", ShowInFooter: true},
 		{Key: "f", Action: "follow", Help: "follow", ShowInFooter: true},
 		{Key: "d", Action: "debug", Help: "debug", ShowInFooter: true},
 		{Key: "p", Action: "pace_toggle", Help: "pace (ETA, slow marks)", ShowInFooter: false},
@@ -144,7 +146,7 @@ var footerByScreen = map[Screen][]Binding{
 		{Key: "j/k", Action: "move", Help: "move", ShowInFooter: true},
 		{Key: "enter", Display: "⏎", Action: "open", Help: "drill in", ShowInFooter: true},
 		{Key: "f", Action: "follow_worst", Help: "follow worst", ShowInFooter: true},
-		{Key: "x", Display: "✗", Action: "cancel", Help: "cancel", ShowInFooter: true},
+		{Key: "x", Display: "x ✗", Action: "cancel", Help: "cancel", ShowInFooter: true},
 		{Key: "p", Action: "pace_toggle", Help: "pace (ETA, slow marks)", ShowInFooter: false},
 		{Key: "esc", Display: "⎋", Action: "back", Help: "back", ShowInFooter: true},
 	},

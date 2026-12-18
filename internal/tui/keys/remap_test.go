@@ -53,7 +53,7 @@ func TestKeymapMovesAKeyOnEveryScreenThatActsOnIt(t *testing.T) {
 func TestKeymapShowsMovedKeysWhereverKeysAreListed(t *testing.T) {
 	k := mustKeymap(t, map[string]string{"cancel": "c", "help": "h", "status_cycle": "v"})
 	runs := k.FooterWidth(ScreenRunsList, 200)
-	if !strings.Contains(runs, "c cancel") || strings.Contains(runs, "✗ cancel") || !strings.Contains(runs, "· h") {
+	if !strings.Contains(runs, "c cancel") || strings.Contains(runs, "x ✗ cancel") || !strings.Contains(runs, "· h") {
 		t.Fatalf("runs footer does not show the moved keys: %q", runs)
 	}
 	if help := k.Footer(ScreenHelp); !strings.Contains(help, "h close") {
@@ -65,7 +65,7 @@ func TestKeymapShowsMovedKeysWhereverKeysAreListed(t *testing.T) {
 	if syntax := strings.Join(k.RunsFilterSyntax(), "\n"); !strings.Contains(syntax, "v · s keep the rest") {
 		t.Fatalf("filter syntax still names the old status key:\n%s", syntax)
 	}
-	if def := FooterForScreen(ScreenRunsList); !strings.Contains(def, "✗ cancel") {
+	if def := FooterForScreen(ScreenRunsList); !strings.Contains(def, "x ✗ cancel") {
 		t.Fatalf("default footer changed: %q", def)
 	}
 }

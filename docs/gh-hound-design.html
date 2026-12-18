@@ -764,7 +764,7 @@ footer .sig{color:var(--ok);font-family:"JetBrains Mono",monospace}
       </div>
       <div style="padding:7px 13px 1px;color:var(--dim)"><span style="color:var(--fail)">1 failing</span> · <span style="color:var(--run)">1 running</span> · 4 passed</div>
     </div>
-    <div class="t-foot"><span><k>⏎</k>open</span><span><k>↻</k>rerun</span><span><k>✗</k>cancel</span><span><k>l</k>logs</span><span><k>w</k>watch</span><span><k>/</k>filter</span><span><k>?</k>help</span></div>
+    <div class="t-foot"><span><k>⏎</k>open</span><span><k>r</k>↻ rerun</span><span><k>x</k>✗ cancel</span><span><k>l</k>logs</span><span><k>w</k>watch</span><span><k>/</k>filter</span><span><k>?</k>help</span></div>
   </div>
   <p class="renders">renders: <b>bubbles/v2/table</b> · selection = Background() fill + green bar · live cell via <b>spinner</b> · gradient focus border via <b>BorderForegroundBlend()</b></p>
 
@@ -823,7 +823,7 @@ footer .sig{color:var(--ok);font-family:"JetBrains Mono",monospace}
         <div class="tinyhint"><k>n</k>jump to failure &nbsp; <k>l</k>full log &nbsp; <k>y</k>copy</div>
       </div>
     </div>
-    <div class="t-foot"><span><k>⏎</k>expand</span><span><k>↻</k>rerun job</span><span><k>R</k>rerun failed</span><span><k>✗</k>cancel</span><span><k>⎋</k>back</span><span><k>?</k>help</span></div>
+    <div class="t-foot"><span><k>⏎</k>expand</span><span><k>r</k>↻ rerun job</span><span><k>R</k>rerun failed</span><span><k>x</k>✗ cancel</span><span><k>⎋</k>back</span><span><k>?</k>help</span></div>
   </div></div>
   <p class="renders">renders: <b>lipgloss.JoinHorizontal</b> of two panes · left <b>table</b>/<b>list</b>, right step list in a <b>viewport</b></p>
 
@@ -839,7 +839,7 @@ footer .sig{color:var(--ok);font-family:"JetBrains Mono",monospace}
     </div>
     <div class="pane-h" style="background:color-mix(in srgb,var(--surface) 30%,transparent)">error window · 12 of 1,284 lines <span style="margin-left:auto;color:var(--ok);text-transform:none;letter-spacing:0">⤓ expand full log (l)</span></div>
     <div class="log">
-      <div class="logln"><span class="ln">812</span><span><span class="lg-ts">17:42:53.114Z</span> <span class="lg-cmd">go test ./... -race</span></span></div>
+      <div class="logln"><span class="ln">812</span><span><span class="lg-cmd">go test ./... -race</span></span></div>
       <div class="logln"><span class="ln">·</span><span><span class="lg-dim">…</span></span></div>
       <div class="logln"><span class="ln">974</span><span>=== RUN   TestLexIdent/trailing_underscore</span></div>
       <div class="logln hit"><span class="ln">975</span><span>    <span class="lg-path">lexer_test.go:88</span>: got <span class="lg-str">"foo"</span> want <span class="lg-want">"foo_"</span></span></div>
@@ -847,7 +847,7 @@ footer .sig{color:var(--ok);font-family:"JetBrains Mono",monospace}
       <div class="logln"><span class="ln">977</span><span class="lg-fail">FAIL  github.com/indrasvat/gh-ghent/internal/parser  0.412s</span></div>
       <div class="logln"><span class="ln">978</span><span><span class="lg-fail">##[error]</span>Process completed with exit code <span class="lg-num">1</span></span></div>
     </div>
-    <div class="t-foot"><span><k>↻</k>rerun failed</span><span><k>r</k>rerun job</span><span><k>l</k>full log</span><span><k>o</k>browser</span><span><k>y</k>copy excerpt</span></div>
+    <div class="t-foot"><span><k>R</k>rerun failed</span><span><k>r</k>rerun job</span><span><k>l</k>full log</span><span><k>o</k>browser</span><span><k>y</k>copy excerpt</span><span><k>t</k>timestamps</span></div>
   </div>
   <p class="renders">renders: parsed error window in a <b>viewport</b> with ANSI/syntax colouring · annotations from the Checks API</p>
 
@@ -863,7 +863,7 @@ footer .sig{color:var(--ok);font-family:"JetBrains Mono",monospace}
       <div class="logln"><span class="ln">045</span><span>=== RUN   <span class="lg-cmd">TestLexIdent/basic</span></span></div>
       <div class="logln"><span class="ln">046</span><span class="runningln">--- PASS: TestLexIdent/basic (0.00s)<span class="curblock"></span></span></div>
     </div>
-    <div class="t-foot"><span><k>✗</k>cancel run</span><span><k>f</k>follow on</span><span><k>d</k>debug logging</span><span><k>⎋</k>detach</span></div>
+    <div class="t-foot"><span><k>x</k>✗ cancel run</span><span><k>f</k>follow on</span><span><k>d</k>debug logging</span><span><k>⎋</k>detach</span></div>
   </div>
   <p class="renders">renders: <b>viewport</b> in follow-mode + <b>spinner</b> · honest mechanism — GitHub exposes no line-stream socket, so hound appends each step's log the instant the step concludes and tails the active step's status live (as <code>gh run watch</code> does), painted atomically via synchronized output</p>
 
@@ -960,7 +960,7 @@ footer .sig{color:var(--ok);font-family:"JetBrains Mono",monospace}
         <div class="hk"><k>↻</k><span>rerun run</span></div>
         <div class="hk"><k>R</k><span>rerun failed</span></div>
         <div class="hk"><k>r</k><span>rerun job</span></div>
-        <div class="hk"><k>✗ F</k><span>cancel · force</span></div>
+        <div class="hk"><k>x X</k><span>cancel · force</span></div>
         <div class="hk"><k>D</k><span>dispatch</span></div>
         <div class="hk"><k>A</k><span>approve (gate or held fork run)</span></div>
       </div>

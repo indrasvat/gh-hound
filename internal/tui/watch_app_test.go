@@ -230,11 +230,76 @@ func TestFinishedRunWatchOffersNoCancel(t *testing.T) {
 	app, _ = app.SettleLoads(time.Second)
 	view := ansi.Strip(app.ViewSize(100, 24))
 	if strings.Contains(view, "cancel") || strings.Contains(view, "streaming") ||
-		!strings.Contains(view, "f follow · d debug · ⎋ detach") || !strings.Contains(view, "success · follow ●") {
+		!strings.Contains(view, "t timestamps · f follow · d debug · ⎋ detach") || !strings.Contains(view, "success · follow ●") {
 		t.Fatalf("finished run's watch:\n%s", view)
 	}
 	if app, _ = app.Update(KeyMsg{Key: "x"}); app.TopOverlay() != OverlayNone {
 		t.Fatalf("x on a finished run opened %s", app.TopOverlay())
+	}
+}
+
+func TestFinishedWatchUpdatesDetailAndRunsBeforeAnotherPoll(t *testing.T) {
+	job := model.Job{ID: 1, Name: "build", Status: model.StatusInProgress}
+	var watchCalls int
+	app := watchTwoRunsApp(Options{
+		DetailResolver: func(_ context.Context, run model.Run) (detail.Model, error) {
+			return detail.NewModel(run, []model.Job{job}), nil
+		},
+		WatchResolver: func(_ context.Context, run model.Run) (watch.Model, error) {
+			watchCalls++
+			fresh := job
+			if watchCalls == 2 {
+				run.Status, run.Conclusion = model.StatusCompleted, model.ConclusionSuccess
+				fresh.Status, fresh.Conclusion = model.StatusCompleted, model.ConclusionSuccess
+			}
+			return watch.NewModel(watch.State{Run: run, Jobs: []model.Job{fresh}}), nil
+		},
+	})
+	defer app.Shutdown()
+	app, _ = app.Update(KeyMsg{Key: "enter"})
+	app, _ = app.SettleLoads(time.Second)
+	app, _ = app.Update(KeyMsg{Key: "w"})
+	app, _ = app.SettleLoads(time.Second)
+	app, _ = app.Refresh()
+	app, _ = app.SettleLoads(time.Second)
+	if !strings.Contains(ansi.Strip(app.ViewSize(80, 24)), "✔ success") {
+		t.Fatalf("watch did not finish, route=%s state=%#v", app.Route(), app.watch.State)
+	}
+	app, _ = app.Update(KeyMsg{Key: "esc"})
+	if view := ansi.Strip(app.ViewSize(80, 24)); !strings.Contains(view, "build [success]") {
+		t.Errorf("first detail frame after detach:\n%s", view)
+	}
+	app, _ = app.Update(KeyMsg{Key: "esc"})
+	view := ansi.Strip(app.ViewSize(80, 24))
+	if app.runs.Context.Runs[0].Conclusion != model.ConclusionSuccess || strings.Contains(view, "0 passed") {
+		t.Errorf("first runs frame after detach:\n%s", view)
+	}
+	if app.runs.Context.Runs[1].Status != watchRunB.Status {
+		t.Error("unwatched run changed")
+	}
+}
+
+func TestFailureAndFinishedWatchToggleTimestamps(t *testing.T) {
+	for _, tc := range []struct {
+		route Route
+		stamp string
+	}{
+		{RouteFailure, "2026-12-18T17:42:53"},
+		{RouteWatch, "2026-12-18T17:43:02"},
+	} {
+		t.Run(string(tc.route), func(t *testing.T) {
+			app := NewScenarioApp("failure", BuildInfo{})
+			app.routes = []Route{RouteRuns, tc.route}
+			app.failure = sampleFailureAnnotations()
+			app.watch = sampleFinishedWatch()
+			for _, want := range []bool{false, true, false} {
+				view := ansi.Strip(app.ViewSize(80, 24))
+				if got := strings.Contains(view, tc.stamp); got != want {
+					t.Fatalf("timestamp shown=%v, want %v:\n%s", got, want, view)
+				}
+				app, _ = app.Update(KeyMsg{Key: "t"})
+			}
+		})
 	}
 }
 

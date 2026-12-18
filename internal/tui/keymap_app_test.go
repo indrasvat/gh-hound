@@ -79,7 +79,7 @@ func TestMovedKeysAreTypedIntoInputs(t *testing.T) {
 
 func TestRunsFooterAndHelpShowMovedKeys(t *testing.T) {
 	app := keymapTestApp(t, map[string]string{"cancel": "c", "status_cycle": "v"})
-	if view := app.ViewSize(200, 40); !strings.Contains(view, "c cancel") || strings.Contains(view, "✗ cancel") {
+	if view := app.ViewSize(200, 40); !strings.Contains(view, "c cancel") || strings.Contains(view, "x ✗ cancel") {
 		t.Fatalf("runs footer does not show c cancel:\n%s", view)
 	}
 	help := pressKeys(app, "?").ViewSize(120, 40)

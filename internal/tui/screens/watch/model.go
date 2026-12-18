@@ -48,11 +48,12 @@ type Intent struct {
 }
 
 type Model struct {
-	State  State
-	Follow bool
-	Debug  bool
-	Intent Intent
-	Theme  theme.Theme
+	State          State
+	Follow         bool
+	Debug          bool
+	ShowTimestamps bool
+	Intent         Intent
+	Theme          theme.Theme
 	// Pace is the watched run's baseline; the zero value has none.
 	Pace usecase.PaceBaseline
 }
@@ -82,6 +83,10 @@ func (m Model) Update(msg KeyMsg) Model {
 		m.Follow = !m.Follow
 	case "d":
 		m.Debug = !m.Debug
+	case "t":
+		if m.Finished() {
+			m.ShowTimestamps = !m.ShowTimestamps
+		}
 	case "x":
 		if !m.Finished() {
 			m.Intent = Intent{Kind: IntentCancel, RunID: m.State.Run.ID}

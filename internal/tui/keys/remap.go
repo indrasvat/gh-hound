@@ -59,8 +59,8 @@ var fixedKeys = map[Screen]string{
 	ScreenWelcome:    "",
 	ScreenRunsList:   "jkgGs/DoyA",
 	ScreenDetail:     "AadjknloyYJK", // A: the gate pane names it
-	ScreenFailure:    "jkl",          // l: "expand full log (l)"
-	ScreenWatch:      "",
+	ScreenFailure:    "jklt",         // l: "expand full log (l)"
+	ScreenWatch:      "t",            // toggle timestamps after the run finishes
 	ScreenWatchBoard: "jk",
 	ScreenLog:        "jkgGnNzZ][",
 	ScreenDiff:       "jk",
