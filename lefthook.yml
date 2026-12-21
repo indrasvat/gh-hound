@@ -1,6 +1,8 @@
 # lefthook.yml — gh-hound git hooks
 # Install with: make hooks
 
+rc: scripts/lefthook-env.sh
+
 pre-commit:
   parallel: true
   commands:
@@ -15,7 +17,7 @@ pre-commit:
       run: make lint
     test-short:
       glob: "*.go"
-      run: go test -short -count=1 ./...
+      run: make test-short
 
 pre-push:
   commands:
