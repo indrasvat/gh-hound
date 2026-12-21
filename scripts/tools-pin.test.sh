@@ -5,16 +5,17 @@ cd "$(dirname "$0")/.."
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
 export TOOL_PIN_LOG="$tmp/tools.log"
-export EXPECTED_GO
-EXPECTED_GO="go$(awk '/^go /{print $2}' go.mod)"
 : >"$TOOL_PIN_LOG"
 mkdir -p "$tmp/path" "$tmp/project"
 cp "${1:-.}/Makefile" "${1:-.}/go.mod" "$tmp/project/"
+export EXPECTED_GO
+EXPECTED_GO="go$(awk '/^go /{print $2}' "$tmp/project/go.mod")"
+printf 'package probe\n' >"$tmp/project/probe.go"
 
 for entry in golangci-lint:GOLANGCI gotestsum:GOTESTSUM goimports:GOIMPORTS actionlint:ACTIONLINT lefthook:LEFTHOOK shellcheck:SHELLCHECK; do
   tool=${entry%:*}
   variable=${entry#*:}_VERSION
-  version=$(awk -v key="$variable" '$1 == key && $2 == ":=" {print $3}' Makefile)
+  version=$(awk -v key="$variable" '$1 == key && $2 == ":=" {print $3}' "$tmp/project/Makefile")
   bin="$tmp/project/.local/bin/$EXPECTED_GO/$version"
   if [[ $tool == shellcheck ]]; then bin="$tmp/project/.local/bin/$version"; fi
   mkdir -p "$bin"
@@ -43,7 +44,7 @@ if grep '^PATH:' "$TOOL_PIN_LOG"; then
   exit 1
 fi
 test "$status" -eq 0
-for call in 'gofmt -w .' 'gofmt -l .' 'golangci-lint run ./...' 'gotestsum --format' 'goimports -w .' 'actionlint -shellcheck' 'shellcheck install.sh' 'lefthook install'; do
+for call in 'gofmt -w .' 'gofmt -l ./probe.go' 'golangci-lint run ./...' 'gotestsum --format' 'goimports -w .' 'actionlint -shellcheck' 'shellcheck install.sh' 'lefthook install'; do
   if ! grep -F "pinned: $call" "$TOOL_PIN_LOG" >/dev/null; then
     printf 'Missing pinned invocation: %s\n' "$call" >&2
     exit 1

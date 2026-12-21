@@ -1,7 +1,9 @@
 package main
 
 import (
+	"errors"
 	"fmt"
+	"io"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -10,9 +12,20 @@ import (
 )
 
 func main() {
+	found, err := check(".", os.Stderr)
+	if err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		os.Exit(1)
+	}
+	if found {
+		fmt.Println("emoji check passed")
+	}
+}
+
+func check(root string, diagnostics io.Writer) (bool, error) {
 	found := false
 	bad := false
-	err := filepath.WalkDir(".", func(path string, entry fs.DirEntry, err error) error {
+	err := filepath.WalkDir(root, func(path string, entry fs.DirEntry, err error) error {
 		if err != nil {
 			return err
 		}
@@ -32,26 +45,28 @@ func main() {
 		}
 		for i, line := range strings.Split(string(content), "\n") {
 			for _, r := range line {
+				var detail string
 				switch {
 				case r == '\ufe0f':
-					fmt.Fprintf(os.Stderr, "%s:%d: emoji variation selector U+FE0F\n", path, i+1)
-					bad = true
+					detail = "emoji variation selector U+FE0F"
 				case r > 0xffff:
-					fmt.Fprintf(os.Stderr, "%s:%d: astral-plane codepoint U+%X %c\n", path, i+1, r, r)
-					bad = true
+					detail = fmt.Sprintf("astral-plane codepoint U+%X %c", r, r)
+				default:
+					continue
 				}
+				if _, err := fmt.Fprintf(diagnostics, "%s:%d: %s\n", path, i+1, detail); err != nil {
+					return err
+				}
+				bad = true
 			}
 		}
 		return nil
 	})
 	if err != nil {
-		fmt.Fprintln(os.Stderr, err)
-		os.Exit(1)
+		return found, err
 	}
 	if bad {
-		os.Exit(1)
+		return found, errors.New("emoji check failed")
 	}
-	if found {
-		fmt.Println("emoji check passed")
-	}
+	return found, nil
 }

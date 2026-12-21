@@ -76,8 +76,9 @@ fmt: $(GOIMPORTS) ## Format Go files
 
 .PHONY: fmt-check
 fmt-check: ## Check formatting without writing
-	@goroot=$$(go env GOROOT) && files=$$("$$goroot/bin/gofmt" -l .) || exit $$?; \
-	unformatted=$$(printf '%s\n' "$$files" | grep -v -e '^.claude/worktrees/' -e '^.local/' || true); \
+	@goroot=$$(go env GOROOT) && unformatted=$$(find . \
+		\( -path './.git' -o -path './.claude/worktrees' -o -path './.local' \) -prune -o \
+		-name '*.go' ! -name '.*' ! -type d -exec "$$goroot/bin/gofmt" -l {} +) || exit $$?; \
 	if [ -n "$$unformatted" ]; then \
 		printf "$(COLOR_RED)gofmt needed:$(COLOR_RESET)\n%s\n" "$$unformatted"; \
 		exit 1; \
