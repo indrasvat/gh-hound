@@ -28,15 +28,6 @@ jobs:
           go-version-file: go.mod
           cache: true
 
-      - name: Install tools
-        run: make tools-ci
-
-      - name: Check workflows
-        run: make workflow-check
-
-      - name: Check shell scripts
-        run: make shellcheck
-
       - name: Run CI
         run: make ci
 

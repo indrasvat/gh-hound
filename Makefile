@@ -10,15 +10,24 @@ INSTALL_DIR := $(HOME)/.local/bin
 VERSION     := $(shell git describe --tags --always --dirty 2>/dev/null || echo "dev")
 COMMIT      := $(shell git rev-parse --short HEAD 2>/dev/null || echo "unknown")
 DATE        := $(shell date -u '+%Y-%m-%dT%H:%M:%SZ')
-GO_VERSION  := $(shell go version | cut -d' ' -f3)
 LDFLAGS     := -s -w -X main.version=$(VERSION) -X main.commit=$(COMMIT) -X main.date=$(DATE)
 
-GOBIN       := $(shell go env GOPATH)/bin
-GOLANGCI    := $(shell command -v golangci-lint 2>/dev/null || echo "$(GOBIN)/golangci-lint")
-GOTESTSUM   := $(shell command -v gotestsum 2>/dev/null || echo "$(GOBIN)/gotestsum")
-GOIMPORTS   := $(shell command -v goimports 2>/dev/null || echo "$(GOBIN)/goimports")
-ACTIONLINT  := $(shell command -v actionlint 2>/dev/null || echo "$(GOBIN)/actionlint")
-LEFTHOOK    := $(shell command -v lefthook 2>/dev/null || echo "$(GOBIN)/lefthook")
+override GOTOOLCHAIN := go$(shell awk '/^go /{print $$2}' go.mod)
+export GOTOOLCHAIN
+
+TOOLS_BIN := .local/bin/$(GOTOOLCHAIN)
+GOLANGCI_VERSION := v2.8.0
+GOTESTSUM_VERSION := v1.13.0
+GOIMPORTS_VERSION := v0.42.0
+ACTIONLINT_VERSION := v1.7.12
+LEFTHOOK_VERSION := v1.13.6
+SHELLCHECK_VERSION := v0.11.0
+GOLANGCI := $(TOOLS_BIN)/$(GOLANGCI_VERSION)/golangci-lint
+GOTESTSUM := $(TOOLS_BIN)/$(GOTESTSUM_VERSION)/gotestsum
+GOIMPORTS := $(TOOLS_BIN)/$(GOIMPORTS_VERSION)/goimports
+ACTIONLINT := $(TOOLS_BIN)/$(ACTIONLINT_VERSION)/actionlint
+LEFTHOOK := $(TOOLS_BIN)/$(LEFTHOOK_VERSION)/lefthook
+SHELLCHECK := .local/bin/$(SHELLCHECK_VERSION)/shellcheck
 
 COLOR_RESET := \033[0m
 COLOR_BOLD  := \033[1m
@@ -61,13 +70,14 @@ run: ## Run the scaffolded CLI
 	@go run -ldflags "$(LDFLAGS)" $(CMD_DIR)
 
 .PHONY: fmt
-fmt: ## Format Go files
-	@gofmt -w .
-	@if [ -x "$(GOIMPORTS)" ]; then "$(GOIMPORTS)" -w .; fi
+fmt: $(GOIMPORTS) ## Format Go files
+	@goroot=$$(go env GOROOT) && "$$goroot/bin/gofmt" -w .
+	@"$(GOIMPORTS)" -w .
 
 .PHONY: fmt-check
 fmt-check: ## Check formatting without writing
-	@unformatted="$$(gofmt -l . | grep -v -e '^.claude/worktrees/' -e '^.local/' || true)"; \
+	@goroot=$$(go env GOROOT) && files=$$("$$goroot/bin/gofmt" -l .) || exit $$?; \
+	unformatted=$$(printf '%s\n' "$$files" | grep -v -e '^.claude/worktrees/' -e '^.local/' || true); \
 	if [ -n "$$unformatted" ]; then \
 		printf "$(COLOR_RED)gofmt needed:$(COLOR_RESET)\n%s\n" "$$unformatted"; \
 		exit 1; \
@@ -85,8 +95,7 @@ gofix-check: ## Fail if go fix would change tracked or staged Go files
 	@./scripts/gofix-check.sh
 
 .PHONY: lint
-lint: ## Run golangci-lint
-	@[ -x "$(GOLANGCI)" ] || { printf "$(COLOR_RED)missing golangci-lint; run make tools-ci$(COLOR_RESET)\n"; exit 1; }
+lint: $(GOLANGCI) ## Run golangci-lint
 	@"$(GOLANGCI)" run ./...
 
 .PHONY: vet
@@ -94,8 +103,7 @@ vet: ## Run go vet
 	@go vet ./...
 
 .PHONY: test
-test: ## Run tests with race detector and coverage
-	@[ -x "$(GOTESTSUM)" ] || { printf "$(COLOR_RED)missing gotestsum; run make tools-ci$(COLOR_RESET)\n"; exit 1; }
+test: $(GOTESTSUM) ## Run tests with race detector and coverage
 	@"$(GOTESTSUM)" --format=standard-verbose -- -race -shuffle=on -coverprofile=coverage.out -covermode=atomic -count=1 ./...
 
 .PHONY: coverage
@@ -112,7 +120,7 @@ coverage-check: test ## Check minimum total coverage for current scaffold
 
 .PHONY: emoji-check
 emoji-check: ## Fail on emoji variation selectors or astral-plane codepoints in Go files
-	@./scripts/check-no-emoji.sh
+	@go run ./scripts/checkemoji
 
 .PHONY: arch-check
 arch-check: ## Check current architecture import boundaries
@@ -127,17 +135,15 @@ docs-check: ## Verify README/docs commands and required sections
 	@./scripts/docs-check.sh
 
 .PHONY: workflow-check
-workflow-check: ## Validate GitHub Actions workflows with actionlint
-	@[ -x "$(ACTIONLINT)" ] || { printf "$(COLOR_RED)missing actionlint; run make tools-ci$(COLOR_RESET)\n"; exit 1; }
-	@"$(ACTIONLINT)" .github/workflows/*.yml
+workflow-check: $(ACTIONLINT) $(SHELLCHECK) ## Validate GitHub Actions workflows with actionlint
+	@"$(ACTIONLINT)" -shellcheck "$(abspath $(SHELLCHECK))" -pyflakes= .github/workflows/*.yml
 
 .PHONY: shellcheck
-shellcheck: ## Lint shell scripts
-	@command -v shellcheck >/dev/null 2>&1 || { printf "$(COLOR_RED)missing shellcheck$(COLOR_RESET)\n"; exit 1; }
-	@shellcheck install.sh scripts/*.sh
+shellcheck: $(SHELLCHECK) ## Lint shell scripts
+	@"$(SHELLCHECK)" install.sh scripts/*.sh
 
 .PHONY: check
-check: gofix-check fmt-check lint vet workflow-check shellcheck emoji-check arch-check visual-contract-check docs-check test ## Run local green-bar gate
+check: tools-pin-check gofix-check fmt-check lint vet workflow-check shellcheck emoji-check arch-check visual-contract-check docs-check test ## Run local green-bar gate
 	@printf "\n$(COLOR_GREEN)$(COLOR_BOLD)✓ check passed$(COLOR_RESET)\n\n"
 
 .PHONY: ci
@@ -174,15 +180,32 @@ smoke-test: build ## Smoke test local binary
 	@./scripts/smoke-test.sh
 
 .PHONY: tools
-tools: tools-ci tools-shux ## Install all local development tools
-	@GOTOOLCHAIN=$(GO_VERSION) go install github.com/evilmartians/lefthook@latest
-	@GOTOOLCHAIN=$(GO_VERSION) go install golang.org/x/tools/cmd/goimports@latest
+tools: tools-ci tools-shux $(LEFTHOOK) $(GOIMPORTS) ## Install all local development tools
 
 .PHONY: tools-ci
-tools-ci: ## Install CI/dev tools required by gates
-	@GOTOOLCHAIN=$(GO_VERSION) go install github.com/golangci/golangci-lint/v2/cmd/golangci-lint@v2.8.0
-	@GOTOOLCHAIN=$(GO_VERSION) go install gotest.tools/gotestsum@latest
-	@GOTOOLCHAIN=$(GO_VERSION) go install github.com/rhysd/actionlint/cmd/actionlint@latest
+tools-ci: $(GOLANGCI) $(GOTESTSUM) $(ACTIONLINT) $(SHELLCHECK) ## Install CI/dev tools required by gates
+
+$(GOLANGCI): TOOL := github.com/golangci/golangci-lint/v2/cmd/golangci-lint@$(GOLANGCI_VERSION)
+$(GOTESTSUM): TOOL := gotest.tools/gotestsum@$(GOTESTSUM_VERSION)
+$(GOIMPORTS): TOOL := golang.org/x/tools/cmd/goimports@$(GOIMPORTS_VERSION)
+$(ACTIONLINT): TOOL := github.com/rhysd/actionlint/cmd/actionlint@$(ACTIONLINT_VERSION)
+$(LEFTHOOK): TOOL := github.com/evilmartians/lefthook@$(LEFTHOOK_VERSION)
+$(GOLANGCI) $(GOTESTSUM) $(GOIMPORTS) $(ACTIONLINT) $(LEFTHOOK):
+	@printf 'Installing %s with %s\n' "$(TOOL)" "$(GOTOOLCHAIN)" >&2
+	@GOBIN="$(abspath $(@D))" go install "$(TOOL)" >&2
+
+$(SHELLCHECK):
+	bash scripts/install-shellcheck.sh "$(SHELLCHECK_VERSION)" "$@"
+
+.PHONY: tools-pin-check test-short lefthook-path
+tools-pin-check:
+	bash scripts/tools-pin.test.sh
+
+test-short:
+	go test -short -count=1 ./...
+
+lefthook-path: $(LEFTHOOK)
+	@printf '%s\n' "$(LEFTHOOK)"
 
 .PHONY: tools-shux
 tools-shux: ## Install the latest shux release and its agent skill (VQA, interaction audit, PR evidence)
@@ -194,17 +217,16 @@ tools-shux: ## Install the latest shux release and its agent skill (VQA, interac
 	@command -v shux >/dev/null 2>&1 && shux --version || printf "$(COLOR_RED)shux installed to ~/.local/bin; add it to PATH$(COLOR_RESET)\n"
 
 .PHONY: hooks
-hooks: ## Install lefthook git hooks
-	@[ -x "$(LEFTHOOK)" ] || { printf "$(COLOR_RED)missing lefthook; run make tools$(COLOR_RESET)\n"; exit 1; }
+hooks: $(LEFTHOOK) ## Install lefthook git hooks
 	@"$(LEFTHOOK)" install
 
 .PHONY: hooks-run
-hooks-run: ## Run lefthook pre-commit and pre-push locally
+hooks-run: $(LEFTHOOK) ## Run lefthook pre-commit and pre-push locally
 	@"$(LEFTHOOK)" run pre-commit
 	@"$(LEFTHOOK)" run pre-push
 
 .PHONY: release-check
-release-check: ## Validate CI/release/install configuration
+release-check: workflow-check shellcheck ## Validate CI/release/install configuration
 	@./scripts/release-check.sh
 
 .PHONY: snapshot

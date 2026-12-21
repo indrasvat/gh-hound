@@ -4,7 +4,7 @@ A `gh` extension: a Go TUI for GitHub Actions and a structured pipe surface (`--
 
 ## Toolchain
 
-- Go 1.26, as pinned in `go.mod`. IMPORTANT: Go 1.27's `go fix` rewrites files and fails `make gofix-check` in the pre-commit and pre-push hooks. Build, commit and push with 1.26.
+- The Go release in `go.mod` selects the toolchain for CI, Make targets, and hook checks. Use the Make targets so a newer login-shell Go does not change the output of `go fix`.
 - `make hooks` installs the hooks. Pre-push runs `make ci`. `make help` lists every target.
 
 ## TUI changes
